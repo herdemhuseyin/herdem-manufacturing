@@ -92,6 +92,12 @@ const herdem_workstation_job_card_template = `
 				<button style="width: 85px;" class="btn btn-default btn-complete {% if(d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}" pending-qty="{{d.for_quantity - d.transferred_qty}}"> {{__("Complete")}} </button>
 				<button style="width: 85px;" class="btn btn-default btn-pause {% if(d.status === "On Hold" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Pause")}} </button>
 				<button style="width: 85px;" class="btn btn-default btn-resume {% if(d.status === "Work In Progress" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Resume")}} </button>
+				{% if(d.downtime) { %}
+					<div class="herdem-downtime-info" style="margin-top:6px;font-size:11px;line-height:1.4;color:var(--text-on-danger, #dd412e);">
+						<div><strong>{{ __("Durma Kodu") }}: {{ d.downtime.durma_kodu }}</strong></div>
+						<div>{{ __("Remark") }}: {{ d.downtime.remarks }}</div>
+					</div>
+				{% } %}
 			</div>
 		</div>
 

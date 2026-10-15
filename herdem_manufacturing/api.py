@@ -59,4 +59,46 @@ def get_job_cards(workstation):
 	for d in data:
 		d["pdf_files"] = pdf_map.get(d.name, [])
 
+	downtime_map = _open_downtime_map([d.name for d in data])
+	for d in data:
+		d["downtime"] = downtime_map.get(d.name)
+
 	return data
+
+
+def _open_downtime_map(job_card_names):
+	"""Open Downtime Entries (`to_time` not set) keyed by Job Card name.
+
+	Returns {job_card: {"durma_kodu": ..., "remarks": ...}} for Job Cards that
+	currently have a paused/open Downtime Entry on sites where the custom
+	fields exist (erbend); empty dict elsewhere.
+	"""
+	if not job_card_names or not frappe.db.exists("DocType", "Downtime Entry"):
+		return {}
+
+	meta = frappe.get_meta("Downtime Entry")
+	if not meta.has_field("custom_job_card"):
+		return {}
+
+	fields = ["custom_job_card", "remarks", "name"]
+	if meta.has_field("custom_durma_kodu"):
+		fields.append("custom_durma_kodu")
+
+	rows = frappe.get_all(
+		"Downtime Entry",
+		filters={"custom_job_card": ["in", job_card_names], "to_time": ["is", "not set"]},
+		fields=fields,
+		order_by="creation desc",
+	)
+
+	out = {}
+	for row in rows:
+		# keep the most recent open entry per Job Card
+		out.setdefault(
+			row.custom_job_card,
+			{
+				"durma_kodu": row.get("custom_durma_kodu") or "",
+				"remarks": row.remarks or "",
+			},
+		)
+	return out

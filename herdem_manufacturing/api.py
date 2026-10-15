@@ -63,9 +63,10 @@ def get_job_cards(workstation):
 	for d in data:
 		d["downtime"] = downtime_map.get(d.name)
 
-	# Work In Progress cards first; the rest keep the core ordering
-	# (expected_start_date, expected_end_date) via Python's stable sort.
-	data.sort(key=lambda d: 0 if d.get("status") == "Work In Progress" else 1)
+	# Ordering: Work In Progress -> On Hold -> Open (then any other status);
+	# within each group the core ordering (expected_start_date,
+	# expected_end_date) is kept via Python's stable sort.
+	data.sort(key=lambda d: {"Work In Progress": 0, "On Hold": 1, "Open": 2}.get(d.get("status"), 3))
 
 	return data
 

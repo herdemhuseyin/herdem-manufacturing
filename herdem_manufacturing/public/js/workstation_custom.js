@@ -24,7 +24,7 @@ const herdem_workstation_job_card_template = `
 	}
 </style>
 
-<div style = "max-height: 400px; overflow-y: auto;">
+<div style = "max-height: 700px; overflow-y: auto;">
 {% $.each(data, (idx, d) => { %}
 	<div class="row form-dashboard-section job-card-link form-links border-gray-200" data-name="{{d.name}}">
 		<div class="section-head section-head-job-card">

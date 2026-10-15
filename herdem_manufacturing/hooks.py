@@ -201,6 +201,7 @@ doc_events = {
 # Overriding Methods
 # ------------------------------
 #
+# override_whitelisted_methods = {}
 # override_whitelisted_methods = {
 # 	"frappe.desk.doctype.event.event.get_events": "herdem_manufacturing.event.get_events"
 # }

@@ -194,57 +194,87 @@ function herdem_patch_workstation_dashboard() {
 		});
 	};
 
+	// The Reason dropdown is filled from the `Durma Kodu` DocType, so a new
+	// downtime code added there shows up in the dialog without a code change.
+	// The feature is erbend-only (see overrides/workstation.py); other sites
+	// keep the previous Link field.
+	const HERDEM_DURMA_KODU_SITES = ["erbend.herdem.com"];
+
+	function herdem_reason_field() {
+		if (!HERDEM_DURMA_KODU_SITES.includes(frappe.boot.sitename)) {
+			return Promise.resolve({
+				fieldtype: "Link",
+				label: __("Reason"),
+				fieldname: "reason",
+				reqd: 1,
+				default: "",
+				options: "Durma Kodu",
+			});
+		}
+
+		return frappe.db
+			.get_list("Durma Kodu", {
+				fields: ["name"],
+				limit: 0,
+				order_by: "name asc",
+			})
+			.then((records) => ({
+				fieldtype: "Select",
+				label: __("Reason"),
+				fieldname: "reason",
+				reqd: 1,
+				default: "",
+				// Leading empty option forces an explicit choice.
+				options: [""].concat((records || []).map((d) => d.name)).join("\n"),
+			}));
+	}
+
 	proto.pause_job = function (job_card) {
 		frappe.model.with_doctype("Job Card Time Log").then(() => {
-			let me = this;
-			let fields = [
-				{
-					fieldtype: "Link",
-					label: __("Reason"),
-					fieldname: "reason",
-					reqd: 1,
-					default: "",
-					options: "Durma Kodu",
-				},
-				{
-					label: "Explanation",
-					fieldname: "explanation",
-					fieldtype: "Data",
-				},
-				{
-					fieldtype: "Datetime",
-					label: __("End Time"),
-					fieldname: "end_time",
-					reqd: 1,
-					default: frappe.datetime.now_datetime(),
-				},
-			];
-			frappe.prompt(fields, (data) => {
-				if (data.reason === "") {
-					frappe.throw(__("Select a reason"));
-				} else {
-					this.frm.call({
-						method: "pause_job",
-						doc: this.frm.doc,
-						args: {
-							job_card: job_card,
-							complete_time: data.end_time,
-							status: "On Hold",
-							completed_qty: 0,
-							durma_nedeni: "Duruş",
-							durma_kodu: data.reason,
-							explanation: data.explanation,
-						},
-						callback: function (r) {
-							if (r.message) {
-								me.job_cards = [r.message];
-								me.prepare_timer();
-								me.update_job_card_details();
-								me.frm.reload_doc();
-							}
-						},
-					});
-				}
+			herdem_reason_field().then((reason_field) => {
+				let me = this;
+				let fields = [
+					reason_field,
+					{
+						label: "Explanation",
+						fieldname: "explanation",
+						fieldtype: "Data",
+					},
+					{
+						fieldtype: "Datetime",
+						label: __("End Time"),
+						fieldname: "end_time",
+						reqd: 1,
+						default: frappe.datetime.now_datetime(),
+					},
+				];
+				frappe.prompt(fields, (data) => {
+					if (data.reason === "") {
+						frappe.throw(__("Select a reason"));
+					} else {
+						this.frm.call({
+							method: "pause_job",
+							doc: this.frm.doc,
+							args: {
+								job_card: job_card,
+								complete_time: data.end_time,
+								status: "On Hold",
+								completed_qty: 0,
+								durma_nedeni: "Duruş",
+								durma_kodu: data.reason,
+								explanation: data.explanation,
+							},
+							callback: function (r) {
+								if (r.message) {
+									me.job_cards = [r.message];
+									me.prepare_timer();
+									me.update_job_card_details();
+									me.frm.reload_doc();
+								}
+							},
+						});
+					}
+				});
 			});
 		});
 	};

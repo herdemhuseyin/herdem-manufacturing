@@ -38,6 +38,14 @@ DOWNTIME_ENTRY_FIELDS = [
 		"options": "Work Order",
 		"insert_after": "custom_job_card",
 	},
+	{
+		# read-only helper for dashboards: downtime in hours (downtime / 60)
+		"fieldname": "custom_durma_saati",
+		"label": "Durma Süresi (saat)",
+		"fieldtype": "Float",
+		"read_only": 1,
+		"insert_after": "downtime",
+	},
 ]
 
 DASHBOARD_CHARTS = [
@@ -47,7 +55,7 @@ DASHBOARD_CHARTS = [
 		"document_type": "Downtime Entry",
 		"group_by_type": "Sum",
 		"group_by_based_on": "custom_durma_kodu",
-		"aggregate_function_based_on": "downtime",
+		"aggregate_function_based_on": "custom_durma_saati",
 		"number_of_groups": 10,
 		"type": "Bar",
 		"is_public": 1,
@@ -60,7 +68,7 @@ DASHBOARD_CHARTS = [
 		"document_type": "Downtime Entry",
 		"group_by_type": "Sum",
 		"group_by_based_on": "workstation",
-		"aggregate_function_based_on": "downtime",
+		"aggregate_function_based_on": "custom_durma_saati",
 		"number_of_groups": 10,
 		"type": "Bar",
 		"is_public": 1,
@@ -72,7 +80,7 @@ DASHBOARD_CHARTS = [
 		"chart_type": "Sum",
 		"document_type": "Downtime Entry",
 		"based_on": "from_time",
-		"value_based_on": "downtime",
+		"value_based_on": "custom_durma_saati",
 		"timespan": "Last Year",
 		"time_interval": "Daily",
 		"timeseries": 1,
@@ -85,11 +93,11 @@ DASHBOARD_CHARTS = [
 
 NUMBER_CARDS = [
 	{
-		"label": "Bu Ay Toplam Durma (dk)",
+		"label": "Bu Ay Toplam Durma (saat)",
 		"type": "Document Type",
 		"document_type": "Downtime Entry",
 		"function": "Sum",
-		"aggregate_function_based_on": "downtime",
+		"aggregate_function_based_on": "custom_durma_saati",
 		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this month", False]]),
 		"is_public": 1,
 		"color": "#e24c4c",
@@ -104,11 +112,11 @@ NUMBER_CARDS = [
 		"color": "#ffa00a",
 	},
 	{
-		"label": "Bu Yıl Toplam Durma (dk)",
+		"label": "Bu Yıl Toplam Durma (saat)",
 		"type": "Document Type",
 		"document_type": "Downtime Entry",
 		"function": "Sum",
-		"aggregate_function_based_on": "downtime",
+		"aggregate_function_based_on": "custom_durma_saati",
 		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this year", False]]),
 		"is_public": 1,
 		"color": "#2490ef",

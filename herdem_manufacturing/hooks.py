@@ -166,6 +166,10 @@ doc_events = {
 	"Work Order": {
 		"after_insert": "herdem_manufacturing.overrides.item_pdfs.on_work_order_after_insert",
 	},
+	# Keep custom_durma_saati (hours) in sync with downtime (minutes).
+	"Downtime Entry": {
+		"validate": "herdem_manufacturing.overrides.downtime_entry.on_validate",
+	},
 }
 
 # Scheduled Tasks

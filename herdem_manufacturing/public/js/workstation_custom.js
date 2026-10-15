@@ -34,7 +34,7 @@ const herdem_workstation_job_card_template = `
 			</span>
 		</div>
 		<div class="row form-section" style="width:100%;margin-bottom:10px">
-			<div class="form-column col-sm-3">
+			<div class="form-column col-sm-2">
 				<div class="frappe-control" title="{{__('Job Card')}}" style="text-decoration:underline">
 					{{ d.job_card_link }}
 				</div>
@@ -87,17 +87,21 @@ const herdem_workstation_job_card_template = `
 					{{ d.for_quantity }} / {{ d.total_completed_qty }}
 				</div>
 			</div>
+			{% if(d.downtime) { %}
+			<div class="form-column col-sm-2 text-center">
+				<div class="frappe-control herdem-downtime-info" style="font-size:11px;line-height:1.4;color:var(--text-on-danger, #dd412e);word-break:break-word;">
+					<div><strong>{{ __("Durma Kodu") }}: {{ d.downtime.durma_kodu }}</strong></div>
+					<div>{{ __("Remark") }}: {{ d.downtime.remarks }}</div>
+				</div>
+			</div>
+			{% } else { %}
+			<div class="form-column col-sm-2"></div>
+			{% } %}
 			<div class="form-column col-sm-2 text-center">
 				<button style="width: 85px;" class="btn btn-default btn-start {% if(d.status !== "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Start")}} </button>
 				<button style="width: 85px;" class="btn btn-default btn-complete {% if(d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}" pending-qty="{{d.for_quantity - d.transferred_qty}}"> {{__("Complete")}} </button>
 				<button style="width: 85px;" class="btn btn-default btn-pause {% if(d.status === "On Hold" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Pause")}} </button>
 				<button style="width: 85px;" class="btn btn-default btn-resume {% if(d.status === "Work In Progress" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Resume")}} </button>
-				{% if(d.downtime) { %}
-					<div class="herdem-downtime-info" style="margin-top:6px;font-size:11px;line-height:1.4;color:var(--text-on-danger, #dd412e);">
-						<div><strong>{{ __("Durma Kodu") }}: {{ d.downtime.durma_kodu }}</strong></div>
-						<div>{{ __("Remark") }}: {{ d.downtime.remarks }}</div>
-					</div>
-				{% } %}
 			</div>
 		</div>
 

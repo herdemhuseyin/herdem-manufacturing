@@ -2,6 +2,7 @@
 # License: GNU General Public License v3. See license.txt
 
 import frappe
+from frappe.utils import get_link_to_form
 
 
 @frappe.whitelist()
@@ -102,6 +103,8 @@ def _open_downtime_map(job_card_names):
 		out.setdefault(
 			row.custom_job_card,
 			{
+				"name": row.name,
+				"link": get_link_to_form("Downtime Entry", row.name),
 				"durma_kodu": row.get("custom_durma_kodu") or "",
 				"remarks": row.remarks or "",
 			},

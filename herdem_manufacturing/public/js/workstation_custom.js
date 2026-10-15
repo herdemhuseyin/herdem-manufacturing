@@ -92,6 +92,7 @@ const herdem_workstation_job_card_template = `
 				<div class="frappe-control herdem-downtime-info" style="font-size:11px;line-height:1.4;color:var(--text-on-danger, #dd412e);word-break:break-word;">
 					<div><strong>{{ d.downtime.durma_kodu }}</strong></div>
 					<div>{{ d.downtime.remarks }}</div>
+					<div>{{ d.downtime.link }}</div>
 				</div>
 			</div>
 			{% } else { %}

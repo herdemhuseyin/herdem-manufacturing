@@ -1,0 +1,219 @@
+# Copyright (c) 2026, Herdem
+# License: GNU General Public License v3. See license.txt
+#
+# Idempotent setup that runs after every migrate.
+#
+# The Downtime Entry feature is requested for erbend.herdem.com only, so we
+# create its Custom Fields / Dashboard / Workspace only there, and disable the
+# report on every other site.
+
+import json
+
+import frappe
+
+DOWNTIME_SITE = "erbend.herdem.com"
+REPORT_NAME = "Downtime Analysis"
+DASHBOARD_NAME = "Üretim Durma Analizi"
+WORKSPACE_LABEL = "Durma Analizi"
+
+DOWNTIME_ENTRY_FIELDS = [
+	{
+		"fieldname": "custom_job_card",
+		"label": "Job Card",
+		"fieldtype": "Link",
+		"options": "Job Card",
+		"insert_after": "workstation",
+	},
+	{
+		"fieldname": "custom_work_order",
+		"label": "Work Order",
+		"fieldtype": "Link",
+		"options": "Work Order",
+		"insert_after": "custom_job_card",
+	},
+]
+
+DASHBOARD_CHARTS = [
+	{
+		"chart_name": "Durma Nedeni Dağılımı",
+		"chart_type": "Group By",
+		"document_type": "Downtime Entry",
+		"group_by_type": "Sum",
+		"group_by_based_on": "custom_durma_kodu",
+		"aggregate_function_based_on": "downtime",
+		"number_of_groups": 10,
+		"type": "Bar",
+		"is_public": 1,
+		"filters_json": "[]",
+		"color": "#e24c4c",
+	},
+	{
+		"chart_name": "İş Merkezi Bazında Durma",
+		"chart_type": "Group By",
+		"document_type": "Downtime Entry",
+		"group_by_type": "Sum",
+		"group_by_based_on": "workstation",
+		"aggregate_function_based_on": "downtime",
+		"number_of_groups": 10,
+		"type": "Bar",
+		"is_public": 1,
+		"filters_json": "[]",
+		"color": "#2490ef",
+	},
+	{
+		"chart_name": "Günlük Durma Trendi",
+		"chart_type": "Sum",
+		"document_type": "Downtime Entry",
+		"based_on": "from_time",
+		"value_based_on": "downtime",
+		"timespan": "Last Year",
+		"time_interval": "Daily",
+		"timeseries": 1,
+		"type": "Line",
+		"is_public": 1,
+		"filters_json": "[]",
+		"color": "#29cd42",
+	},
+]
+
+NUMBER_CARDS = [
+	{
+		"label": "Bu Ay Toplam Durma (dk)",
+		"type": "Document Type",
+		"document_type": "Downtime Entry",
+		"function": "Sum",
+		"aggregate_function_based_on": "downtime",
+		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this month", False]]),
+		"is_public": 1,
+		"color": "#e24c4c",
+	},
+	{
+		"label": "Bu Ay Durma Kaydı",
+		"type": "Document Type",
+		"document_type": "Downtime Entry",
+		"function": "Count",
+		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this month", False]]),
+		"is_public": 1,
+		"color": "#ffa00a",
+	},
+	{
+		"label": "Bu Yıl Toplam Durma (dk)",
+		"type": "Document Type",
+		"document_type": "Downtime Entry",
+		"function": "Sum",
+		"aggregate_function_based_on": "downtime",
+		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this year", False]]),
+		"is_public": 1,
+		"color": "#2490ef",
+	},
+]
+
+
+def after_migrate():
+	if frappe.local.site == DOWNTIME_SITE:
+		ensure_downtime_custom_fields()
+		ensure_downtime_dashboard()
+		_set_report_disabled(False)
+	else:
+		_set_report_disabled(True)
+
+
+# ---------------------------------------------------------------------------
+def ensure_downtime_custom_fields():
+	for spec in DOWNTIME_ENTRY_FIELDS:
+		if frappe.db.exists("Custom Field", {"dt": "Downtime Entry", "fieldname": spec["fieldname"]}):
+			continue
+		cf = frappe.new_doc("Custom Field")
+		cf.update(spec)
+		cf.dt = "Downtime Entry"
+		cf.module = "Herdem Manufacturing"
+		cf.insert(ignore_permissions=True)
+		frappe.clear_cache(doctype="Downtime Entry")
+
+
+def ensure_downtime_dashboard():
+	chart_names = []
+	for spec in DASHBOARD_CHARTS:
+		name = _ensure_doc("Dashboard Chart", "chart_name", spec["chart_name"], spec)
+		chart_names.append((name, "Half" if "Trendi" not in spec["chart_name"] else "Full"))
+
+	card_names = []
+	for spec in NUMBER_CARDS:
+		card_names.append(_ensure_doc("Number Card", "label", spec["label"], spec))
+
+	dashboard = {
+		"dashboard_name": DASHBOARD_NAME,
+		"is_default": 0,
+		"charts": [{"chart": n, "width": w} for n, w in chart_names],
+		"cards": [{"card": c} for c in card_names],
+	}
+	dash_name = _ensure_doc("Dashboard", "dashboard_name", DASHBOARD_NAME, dashboard)
+
+	_ensure_workspace(dash_name)
+
+
+def _ensure_workspace(dashboard_name):
+	if frappe.db.exists("Workspace", {"label": WORKSPACE_LABEL}):
+		return
+
+	content = [
+		{
+			"id": "herdem_downtime_hdr",
+			"type": "header",
+			"data": {"text": '<span class="h4"><b>Durma Analizi</b></span>', "col": 12},
+		},
+		{
+			"id": "herdem_downtime_sc1",
+			"type": "shortcut",
+			"data": {"shortcut_name": "Durma Panosu", "col": 6},
+		},
+		{
+			"id": "herdem_downtime_sc2",
+			"type": "shortcut",
+			"data": {"shortcut_name": "Durma Analizi Raporu", "col": 6},
+		},
+	]
+
+	ws = frappe.new_doc("Workspace")
+	ws.label = WORKSPACE_LABEL
+	ws.title = WORKSPACE_LABEL
+	ws.module = "Herdem Manufacturing"
+	ws.public = 1
+	ws.icon = "file"
+	ws.sequence_id = 9.0
+	ws.content = json.dumps(content)
+	ws.append(
+		"shortcuts",
+		{
+			"type": "Dashboard",
+			"link_to": dashboard_name,
+			"label": "Durma Panosu",
+			"color": "Blue",
+		},
+	)
+	ws.append(
+		"shortcuts",
+		{
+			"type": "Report",
+			"link_to": REPORT_NAME,
+			"label": "Durma Analizi Raporu",
+			"color": "Orange",
+		},
+	)
+	ws.insert(ignore_permissions=True)
+
+
+def _set_report_disabled(disabled):
+	if frappe.db.exists("Report", REPORT_NAME):
+		frappe.db.set_value("Report", REPORT_NAME, "disabled", 1 if disabled else 0)
+		frappe.clear_cache()
+
+
+def _ensure_doc(doctype, name_field, name_value, values):
+	existing = frappe.db.get_value(doctype, {name_field: name_value})
+	if existing:
+		return existing
+	doc = frappe.new_doc(doctype)
+	doc.update(values)
+	doc.insert(ignore_permissions=True)
+	return doc.name

@@ -24,6 +24,10 @@ doctype_js = {
 	"Workstation": "public/js/workstation_custom.js",
 }
 
+# Runs after every migrate (idempotent).
+# Creates the Downtime-Entry analysis artifacts on erbend.herdem.com only.
+after_migrate = ["herdem_manufacturing.setup.after_migrate"]
+
 # Apps
 # ------------------
 

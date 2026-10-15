@@ -1,7 +1,7 @@
 // Copyright (c) 2026, Herdem
 // License: GNU General Public License v3. See license.txt
 
-frappe.query_reports["Downtime Analysis"] = {
+frappe.query_reports["Durma Analizi"] = {
 	filters: [
 		{
 			fieldname: "from_date",

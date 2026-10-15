@@ -12,11 +12,11 @@
  "modified": "2026-10-15 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Herdem Manufacturing",
- "name": "Downtime Analysis",
+ "name": "Durma Analizi",
  "owner": "Administrator",
  "prepared_report": 0,
  "ref_doctype": "Downtime Entry",
- "report_name": "Downtime Analysis",
+ "report_name": "Durma Analizi",
  "report_type": "Script Report",
  "roles": [
   {

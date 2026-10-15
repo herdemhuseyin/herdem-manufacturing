@@ -12,7 +12,7 @@ import json
 import frappe
 
 DOWNTIME_SITE = "erbend.herdem.com"
-REPORT_NAME = "Downtime Analysis"
+REPORT_NAME = "Durma Analizi"
 DASHBOARD_NAME = "Üretim Durma Analizi"
 WORKSPACE_LABEL = "Durma Analizi"
 
@@ -153,7 +153,18 @@ def ensure_downtime_dashboard():
 
 
 def _ensure_workspace(dashboard_name):
-	if frappe.db.exists("Workspace", {"label": WORKSPACE_LABEL}):
+	existing = frappe.db.get_value("Workspace", {"label": WORKSPACE_LABEL})
+	if existing:
+		# keep the report shortcut pointing at the current report name
+		ws = frappe.get_doc("Workspace", existing)
+		changed = False
+		for sc in ws.shortcuts:
+			if sc.type == "Report" and sc.link_to != REPORT_NAME:
+				sc.link_to = REPORT_NAME
+				changed = True
+		if changed:
+			ws.flags.ignore_permissions = True
+			ws.save(ignore_permissions=True)
 		return
 
 	content = [

@@ -10,11 +10,18 @@
 import json
 
 import frappe
+from frappe.utils import cint
 
 DOWNTIME_SITE = "erbend.herdem.com"
 REPORT_NAME = "Durma Analizi"
 DASHBOARD_NAME = "Üretim Durma Analizi"
 WORKSPACE_LABEL = "Durma Analizi"
+
+# Frappe's Link dropdown fetches at most this many rows
+# (System Settings -> Link Field Results Limit, default 10, hard max 50). The
+# Downtime Entry "Durma Kodu" Link field must list every Durma Kodu row, so
+# raise it on erbend. Example: 20 Durma Kodu codes were only showing 10.
+LINK_RESULTS_LIMIT = 50
 
 DOWNTIME_ENTRY_FIELDS = [
 	{
@@ -113,12 +120,32 @@ def after_migrate():
 	if frappe.local.site == DOWNTIME_SITE:
 		ensure_downtime_custom_fields()
 		ensure_downtime_dashboard()
+		ensure_link_field_results_limit()
 		_set_report_disabled(False)
 	else:
 		_set_report_disabled(True)
 
 
 # ---------------------------------------------------------------------------
+def ensure_link_field_results_limit():
+	"""Make every Durma Kodu row selectable in the Downtime Entry Link field.
+
+	The effective value for `frappe.boot.sysdefaults.link_field_results_limit`
+	lives in `tabDefaultValue` (system_defaults), not in the Single. Keep both at
+	the platform maximum (50) so no Durma Kodu row is hidden in the dropdown.
+	"""
+	if cint(frappe.db.get_default("link_field_results_limit")) != LINK_RESULTS_LIMIT:
+		frappe.db.set_default("link_field_results_limit", LINK_RESULTS_LIMIT)
+	if (
+		cint(frappe.db.get_single_value("System Settings", "link_field_results_limit"))
+		!= LINK_RESULTS_LIMIT
+	):
+		frappe.db.set_single_value(
+			"System Settings", "link_field_results_limit", LINK_RESULTS_LIMIT
+		)
+	frappe.clear_cache()
+
+
 def ensure_downtime_custom_fields():
 	for spec in DOWNTIME_ENTRY_FIELDS:
 		if frappe.db.exists("Custom Field", {"dt": "Downtime Entry", "fieldname": spec["fieldname"]}):

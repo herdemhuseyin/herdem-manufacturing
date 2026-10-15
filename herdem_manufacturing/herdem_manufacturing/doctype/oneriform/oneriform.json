@@ -1,0 +1,59 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2024-06-05 18:58:43.630566",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "oneri_aciklama",
+  "data_hsen",
+  "puanla",
+  "imza"
+ ],
+ "fields": [
+  {
+   "default": "bu logo iyi mi?",
+   "fieldname": "oneri_aciklama",
+   "fieldtype": "Read Only",
+   "label": "Oneri Aciklama"
+  },
+  {
+   "fieldname": "data_hsen",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "puanla",
+   "fieldtype": "Rating",
+   "label": "Puanla"
+  },
+  {
+   "fieldname": "imza",
+   "fieldtype": "Signature",
+   "label": "imza"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-10-15 07:06:53.485170",
+ "modified_by": "Administrator",
+ "module": "Herdem Manufacturing",
+ "name": "OneriForm",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -5,6 +5,25 @@ app_description = "Herdem ERP ozelestirmeleri"
 app_email = "admin@herdem.com"
 app_license = "gpl-3.0"
 
+# DocType controller overrides
+# ----------------------------
+# Workstation: Job Card Pause / Resume methods.
+# Job Card: time-log overlap validation intentionally disabled.
+override_doctype_class = {
+	"Workstation": "herdem_manufacturing.overrides.workstation.HerdemWorkstation",
+	"Job Card": "herdem_manufacturing.overrides.job_card.HerdemJobCard",
+	# Custom DocTypes moved from erpnext core into this app.
+	"OneriForm": "herdem_manufacturing.herdem_manufacturing.doctype.oneriform.oneriform.OneriForm",
+	"Uygunsuzluk Kat": "herdem_manufacturing.herdem_manufacturing.doctype.uygunsuzluk_kat.uygunsuzluk_kat.UygunsuzlukKat",
+	"Uygunsuzluk Par": "herdem_manufacturing.herdem_manufacturing.doctype.uygunsuzluk_par.uygunsuzluk_par.UygunsuzlukPar",
+}
+
+# Form JS loaded on top of the core doctype JS
+# --------------------------------------------
+doctype_js = {
+	"Workstation": "public/js/workstation_custom.js",
+}
+
 # Apps
 # ------------------
 

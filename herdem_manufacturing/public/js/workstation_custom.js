@@ -1,0 +1,323 @@
+// Copyright (c) 2026, Herdem
+// License: GNU General Public License v3. See license.txt
+//
+// Workstation dashboard customization.
+//
+// Adds Job Card "Pause" / "Resume" buttons and shows the Job Card `project`
+// on the Workstation dashboard. This used to live directly in
+// erpnext/manufacturing/doctype/workstation/workstation.js; it now patches
+// `WorkstationDashboard.prototype` from outside erpnext core.
+//
+// Loaded through hooks.doctype_js = {"Workstation": "public/js/workstation_custom.js"}.
+
+frappe.provide("frappe.templates");
+
+const herdem_workstation_job_card_template = `
+<style>
+	.job-card-link {
+		min-height: 100px;
+	}
+
+	.section-head-job-card {
+		margin-bottom: 0px;
+		padding-bottom: 0px;
+	}
+</style>
+
+<div style = "max-height: 400px; overflow-y: auto;">
+{% $.each(data, (idx, d) => { %}
+	<div class="row form-dashboard-section job-card-link form-links border-gray-200" data-name="{{d.name}}">
+		<div class="section-head section-head-job-card">
+			{{ d.operation }} - {{ d.production_item }} - {{ d.project }}
+			<span class="ml-2 collapse-indicator-job mb-1" style="">
+				{{frappe.utils.icon("es-line-down", "sm", "mb-1")}}
+			</span>
+		</div>
+		<div class="row form-section" style="width:100%;margin-bottom:10px">
+			<div class="form-column col-sm-3">
+				<div class="frappe-control" title="{{__('Job Card')}}" style="text-decoration:underline">
+					{{ d.job_card_link }}
+				</div>
+				<div class="frappe-control" title="{{__('Work Order')}}" style="text-decoration:underline">
+					{{ d.work_order_link }}
+				</div>
+			</div>
+			<div class="form-column col-sm-2">
+				<div class="frappe-control timer" title="{{__('Timer')}}" style="text-align:center;font-size:14px;" data-job-card = {{escape(d.name)}}>
+					<span class="hours">00</span>
+					<span class="colon">:</span>
+					<span class="minutes">00</span>
+					<span class="colon">:</span>
+					<span class="seconds">00</span>
+				</div>
+
+				{% if(d.status === "Open") { %}
+					<div class="frappe-control" title="{{__('Expected Start Date')}}" style="text-align:center;font-size:11px;padding-top: 4px;">
+						{{ frappe.format(d.expected_start_date, { fieldtype: 'Datetime' }) }}
+					</div>
+				{% } else { %}
+					<div class="frappe-control" title="{{__('Expected End Date')}}" style="text-align:center;font-size:11px;padding-top: 4px;">
+						{{ frappe.format(d.expected_end_date, { fieldtype: 'Datetime' }) }}
+					</div>
+				{% } %}
+
+			</div>
+			<div class="form-column col-sm-2">
+				<div class="frappe-control job-card-status" title="{{__('Status')}}" style="background:{{d.status_color}};text-align:center;border-radius:var(--border-radius-full)">
+					{{ d.status }}
+				</div>
+			</div>
+			<div class="form-column col-sm-2">
+				<div class="frappe-control" title="{{__('Qty to Manufacture')}}">
+					<div class="progress" title = "{{d.progress_title}}">
+						<div class="progress-bar progress-bar-success" style="width: {{d.progress_percent}}%">
+						</div>
+					</div>
+				</div>
+				<div class="frappe-control" style="text-align: center; font-size: 10px;">
+					{{ d.for_quantity }} / {{ d.total_completed_qty }}
+				</div>
+			</div>
+			<div class="form-column col-sm-2 text-center">
+				<button style="width: 85px;" class="btn btn-default btn-start {% if(d.status !== "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Start")}} </button>
+				<button style="width: 85px;" class="btn btn-default btn-complete {% if(d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}" pending-qty="{{d.for_quantity - d.transferred_qty}}"> {{__("Complete")}} </button>
+				<button style="width: 85px;" class="btn btn-default btn-pause {% if(d.status === "On Hold" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Pause")}} </button>
+				<button style="width: 85px;" class="btn btn-default btn-resume {% if(d.status === "Work In Progress" || d.status === "Open") { %} hide {% } %}" job-card="{{d.name}}"> {{__("Resume")}} </button>
+			</div>
+		</div>
+
+		<div class="section-body section-body-job-card form-section hide">
+			<hr>
+			<div class="row">
+				<div class="form-column col-sm-2">
+					{{ __("Raw Materials") }}
+				</div>
+				{% if(d.make_material_request) { %}
+					<div class="form-column col-sm-10 text-right">
+						<button class="btn btn-default btn-xs make-material-request" job-card="{{d.name}}">{{ __("Material Request") }}</button>
+					</div>
+				{% } %}
+			</div>
+
+			{% if(d.raw_materials) { %}
+			<table class="table table-bordered table-condensed">
+				<thead>
+					<tr>
+						<th style="width: 5%" class="table-sr">Sr</th>
+
+						<th style="width: 15%">{{ __("Item") }}</th>
+						<th style="width: 15%">{{ __("Warehouse") }}</th>
+						<th style="width: 10%">{{__("UOM")}}</th>
+						<th style="width: 15%">{{__("Item Group")}}</th>
+						<th style="width: 20%" >{{__("Required Qty")}}</th>
+						<th style="width: 20%" >{{__("Transferred Qty")}}</th>
+					</tr>
+				</thead>
+				<tbody>
+
+				{% $.each(d.raw_materials, (row_index, child_row) => { %}
+					<tr>
+						<td class="table-sr">{{ row_index+1 }}</td>
+						{% if(child_row.item_code === child_row.item_name) { %}
+							<td>{{ child_row.item_code }}</td>
+						{% } else { %}
+							<td>{{ child_row.item_code }}: {{child_row.item_name}}</td>
+						{% } %}
+						<td>{{ child_row.source_warehouse }}</td>
+						<td>{{ child_row.uom }}</td>
+						<td>{{ child_row.item_group }}</td>
+						<td>{{ child_row.required_qty }}</td>
+						<td>{{ child_row.transferred_qty }}</td>
+					</tr>
+				{% }); %}
+
+				</tbody>
+			{% } %}
+
+			</table>
+		</div>
+
+	</div>
+{% }); %}
+</div>
+`;
+
+function herdem_patch_workstation_dashboard() {
+	if (window.__herdem_workstation_patched || typeof WorkstationDashboard === "undefined") {
+		return;
+	}
+	window.__herdem_workstation_patched = true;
+
+	const proto = WorkstationDashboard.prototype;
+
+	// Use our API so that the Job Card `project` field is available in the template.
+	proto.prepapre_dashboard = function () {
+		frappe.call({
+			method: "herdem_manufacturing.api.get_job_cards",
+			args: {
+				workstation: this.frm.doc.name,
+			},
+			callback: (r) => {
+				if (r.message) {
+					this.job_cards = r.message;
+					this.render_job_cards();
+				}
+			},
+		});
+	};
+
+	proto.render_job_cards = function () {
+		let template = frappe.render_template(herdem_workstation_job_card_template, {
+			data: this.job_cards,
+		});
+
+		this.$wrapper.html(template);
+		this.prepare_timer();
+		this.toggle_job_card();
+		this.bind_events();
+	};
+
+	const original_bind_events = proto.bind_events;
+	proto.bind_events = function () {
+		original_bind_events.call(this);
+
+		// `.off` guards against a duplicated binding while the old core patch is
+		// still present (skills/`bench update` transition period).
+		this.$wrapper.find(".btn-pause").off("click").on("click", (e) => {
+			let job_card = $(e.currentTarget).attr("job-card");
+			this.pause_job(job_card);
+		});
+
+		this.$wrapper.find(".btn-resume").off("click").on("click", (e) => {
+			let job_card = $(e.currentTarget).attr("job-card");
+			this.resume_job(job_card);
+		});
+	};
+
+	proto.pause_job = function (job_card) {
+		frappe.model.with_doctype("Job Card Time Log").then(() => {
+			let me = this;
+			let fields = [
+				{
+					fieldtype: "Link",
+					label: __("Reason"),
+					fieldname: "reason",
+					reqd: 1,
+					default: "",
+					options: "Durma Kodu",
+				},
+				{
+					label: "Explanation",
+					fieldname: "explanation",
+					fieldtype: "Data",
+				},
+				{
+					fieldtype: "Datetime",
+					label: __("End Time"),
+					fieldname: "end_time",
+					reqd: 1,
+					default: frappe.datetime.now_datetime(),
+				},
+			];
+			frappe.prompt(fields, (data) => {
+				if (data.reason === "") {
+					frappe.throw(__("Select a reason"));
+				} else {
+					this.frm.call({
+						method: "pause_job",
+						doc: this.frm.doc,
+						args: {
+							job_card: job_card,
+							complete_time: data.end_time,
+							status: "On Hold",
+							completed_qty: 0,
+							durma_nedeni: "Duruş",
+							durma_kodu: data.reason,
+							explanation: data.explanation,
+						},
+						callback: function (r) {
+							if (r.message) {
+								me.job_cards = [r.message];
+								me.prepare_timer();
+								me.update_job_card_details();
+								me.frm.reload_doc();
+							}
+						},
+					});
+				}
+			});
+		});
+	};
+
+	proto.resume_job = function (job_card) {
+		let me = this;
+		frappe.prompt(
+			[
+				{
+					fieldtype: "Datetime",
+					label: __("Start Time"),
+					fieldname: "start_time",
+					reqd: 1,
+					default: frappe.datetime.now_datetime(),
+				},
+				{
+					label: __("Operator"),
+					fieldname: "employee",
+					fieldtype: "Link",
+					options: "Employee",
+				},
+			],
+			(data) => {
+				this.frm.call({
+					method: "resume_job",
+					doc: this.frm.doc,
+					args: {
+						job_card: job_card,
+						from_time: data.start_time,
+						employee: data.employee,
+					},
+					callback(r) {
+						if (r.message) {
+							me.job_cards = [r.message];
+							me.prepare_timer();
+							me.update_job_card_details();
+							me.frm.reload_doc();
+						}
+					},
+				});
+			},
+			__("Enter Value"),
+			__("Resume Job")
+		);
+	};
+
+	// Keep Pause / Resume button visibility in sync when a job card status changes.
+	const original_update_job_card_details = proto.update_job_card_details;
+	proto.update_job_card_details = function () {
+		original_update_job_card_details.call(this);
+
+		this.job_cards.forEach((data) => {
+			let $card = this.$wrapper.find(`[data-name='${data.name}']`);
+
+			if (data.status === "Work In Progress") {
+				$card.find(".btn-pause").removeClass("hide");
+				$card.find(".btn-resume").addClass("hide");
+			} else if (data.status === "On Hold") {
+				$card.find(".btn-pause").addClass("hide");
+				$card.find(".btn-resume").removeClass("hide");
+			} else {
+				$card.find(".btn-pause").addClass("hide");
+				$card.find(".btn-resume").addClass("hide");
+			}
+		});
+	};
+}
+
+frappe.ui.form.on("Workstation", {
+	onload(frm) {
+		herdem_patch_workstation_dashboard();
+	},
+	refresh(frm) {
+		herdem_patch_workstation_dashboard();
+	},
+});

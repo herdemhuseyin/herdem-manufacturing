@@ -56,7 +56,11 @@ DASHBOARD_CHARTS = [
 		"use_report_chart": 1,
 		"type": "Bar",
 		"is_public": 1,
-		"filters_json": "[]",
+		# Report charts need a *dict* here: the widget merges dynamic filters
+		# with Object.assign(filters, dynamic_filters) and only then injects the
+		# report's default date filters. With "[]" the merged result stays an
+		# empty array, so the date defaults were silently dropped on first load.
+		"filters_json": "{}",
 		"color": "#e24c4c",
 	},
 	{
@@ -66,7 +70,7 @@ DASHBOARD_CHARTS = [
 		"use_report_chart": 1,
 		"type": "Bar",
 		"is_public": 1,
-		"filters_json": "[]",
+		"filters_json": "{}",
 		"color": "#2490ef",
 	},
 	{
@@ -190,6 +194,7 @@ def ensure_downtime_dashboard():
 	chart_names = []
 	for spec in DASHBOARD_CHARTS:
 		name = _ensure_doc("Dashboard Chart", "chart_name", spec["chart_name"], spec)
+		_sync_report_chart_filters(name, spec)
 		chart_names.append((name, "Half" if "Trendi" not in spec["chart_name"] else "Full"))
 
 	card_names = []
@@ -204,7 +209,61 @@ def ensure_downtime_dashboard():
 	}
 	dash_name = _ensure_doc("Dashboard", "dashboard_name", DASHBOARD_NAME, dashboard)
 
+	cleanup_stale_chart_filters()
 	_ensure_workspace(dash_name)
+
+
+def _sync_report_chart_filters(chart_name, spec):
+	"""Keep an existing report chart's stored filters in a usable shape.
+
+	`_ensure_doc` only creates missing docs, so charts that already exist before
+	this fix (e.g. with a list-shaped `filters_json`) have to be refreshed
+	explicitly. Report charts must store a dict so the widget can merge the
+	report's default date filters. Non-report charts keep whatever the user
+	configured.
+	"""
+	if spec.get("chart_type") != "Report":
+		return
+	for field in ("filters_json", "dynamic_filters_json"):
+		wanted = spec.get(field)
+		if wanted is None:
+			continue
+		if frappe.db.get_value("Dashboard Chart", chart_name, field) != wanted:
+			frappe.db.set_value("Dashboard Chart", chart_name, field, wanted)
+
+
+def cleanup_stale_chart_filters():
+	"""Drop list-shaped (stale document-type) filters from Dashboard Settings.
+
+	Report charts expect a mapping. A leftover list (saved while the widget was a
+	document-type chart) is forwarded verbatim to query_report.run, which fails
+	and leaves the widget stuck on "Loading...". The run() override also guards
+	this at request time, but removing the bad config lets the filter dialog and
+	the default date range work again for that user.
+	"""
+	chart_types = {
+		row["name"]: row["chart_type"]
+		for row in frappe.get_all("Dashboard Chart", fields=["name", "chart_type"])
+	}
+	for settings in frappe.get_all("Dashboard Settings", fields=["name", "chart_config"]):
+		config = frappe.parse_json(settings.chart_config) if settings.chart_config else {}
+		if not isinstance(config, dict):
+			continue
+		changed = False
+		for chart_name, chart_config in config.items():
+			if chart_types.get(chart_name) != "Report" or not isinstance(chart_config, dict):
+				continue
+			if isinstance(chart_config.get("filters"), list):
+				del chart_config["filters"]
+				changed = True
+		if changed:
+			frappe.db.set_value(
+				"Dashboard Settings",
+				settings.name,
+				"chart_config",
+				json.dumps(config),
+				update_modified=False,
+			)
 
 
 def _ensure_workspace(dashboard_name):

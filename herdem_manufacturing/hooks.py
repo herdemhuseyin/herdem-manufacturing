@@ -18,6 +18,16 @@ override_doctype_class = {
 	"Uygunsuzluk Par": "herdem_manufacturing.herdem_manufacturing.doctype.uygunsuzluk_par.uygunsuzluk_par.UygunsuzlukPar",
 }
 
+# Whitelisted method overrides
+# ----------------------------
+# Sanitise malformed (list-shaped) filters before they reach a Script Report.
+# Report dashboard charts can forward a stale per-user list-shaped filter config
+# that makes frappe.desk.query_report.run raise and leaves the widget stuck on
+# "Loading..." forever. See herdem_manufacturing/overrides/query_report.py.
+override_whitelisted_methods = {
+	"frappe.desk.query_report.run": "herdem_manufacturing.overrides.query_report.run",
+}
+
 # Form JS loaded on top of the core doctype JS
 # --------------------------------------------
 doctype_js = {

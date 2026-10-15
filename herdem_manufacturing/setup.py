@@ -51,12 +51,9 @@ DOWNTIME_ENTRY_FIELDS = [
 DASHBOARD_CHARTS = [
 	{
 		"chart_name": "Durma Nedeni Dağılımı",
-		"chart_type": "Group By",
-		"document_type": "Downtime Entry",
-		"group_by_type": "Sum",
-		"group_by_based_on": "custom_durma_kodu",
-		"aggregate_function_based_on": "custom_durma_saati",
-		"number_of_groups": 10,
+		"chart_type": "Report",
+		"report_name": "Durma Neden Özeti",
+		"use_report_chart": 1,
 		"type": "Bar",
 		"is_public": 1,
 		"filters_json": "[]",
@@ -64,12 +61,9 @@ DASHBOARD_CHARTS = [
 	},
 	{
 		"chart_name": "İş Merkezi Bazında Durma",
-		"chart_type": "Group By",
-		"document_type": "Downtime Entry",
-		"group_by_type": "Sum",
-		"group_by_based_on": "workstation",
-		"aggregate_function_based_on": "custom_durma_saati",
-		"number_of_groups": 10,
+		"chart_type": "Report",
+		"report_name": "Durma İş Merkezi Özeti",
+		"use_report_chart": 1,
 		"type": "Bar",
 		"is_public": 1,
 		"filters_json": "[]",
@@ -91,14 +85,21 @@ DASHBOARD_CHARTS = [
 	},
 ]
 
+DOWNTIME_REPORTS = [
+	{"report_name": "Durma İş Merkezi Özeti"},
+	{"report_name": "Durma Neden Özeti"},
+]
+
+REPORT_ROLES = ("System Manager", "Manufacturing Manager", "Manufacturing User")
+
 NUMBER_CARDS = [
 	{
-		"label": "Bu Ay Toplam Durma (saat)",
-		"type": "Document Type",
+		# Custom cards: the API returns a display string including the unit
+		# (e.g. "12,5 saat").
+		"label": "Bu Ay Toplam Durma",
+		"type": "Custom",
 		"document_type": "Downtime Entry",
-		"function": "Sum",
-		"aggregate_function_based_on": "custom_durma_saati",
-		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this month", False]]),
+		"method": "herdem_manufacturing.api.get_downtime_hours_this_month",
 		"is_public": 1,
 		"color": "#e24c4c",
 	},
@@ -112,12 +113,10 @@ NUMBER_CARDS = [
 		"color": "#ffa00a",
 	},
 	{
-		"label": "Bu Yıl Toplam Durma (saat)",
-		"type": "Document Type",
+		"label": "Bu Yıl Toplam Durma",
+		"type": "Custom",
 		"document_type": "Downtime Entry",
-		"function": "Sum",
-		"aggregate_function_based_on": "custom_durma_saati",
-		"filters_json": json.dumps([["Downtime Entry", "from_time", "Timespan", "this year", False]]),
+		"method": "herdem_manufacturing.api.get_downtime_hours_this_year",
 		"is_public": 1,
 		"color": "#2490ef",
 	},
@@ -127,11 +126,32 @@ NUMBER_CARDS = [
 def after_migrate():
 	if frappe.local.site == DOWNTIME_SITE:
 		ensure_downtime_custom_fields()
+		ensure_downtime_reports()
 		ensure_downtime_dashboard()
 		ensure_link_field_results_limit()
 		_set_report_disabled(False)
 	else:
 		_set_report_disabled(True)
+
+
+def ensure_downtime_reports():
+	for spec in DOWNTIME_REPORTS:
+		if frappe.db.exists("Report", spec["report_name"]):
+			continue
+		report = frappe.new_doc("Report")
+		report.update(
+			{
+				"report_name": spec["report_name"],
+				"ref_doctype": "Downtime Entry",
+				"report_type": "Script Report",
+				"is_standard": "Yes",
+				"module": "Herdem Manufacturing",
+				"disabled": 0,
+			}
+		)
+		for role in REPORT_ROLES:
+			report.append("roles", {"role": role})
+		report.insert(ignore_permissions=True)
 
 
 # ---------------------------------------------------------------------------

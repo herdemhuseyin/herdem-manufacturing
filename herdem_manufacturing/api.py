@@ -110,3 +110,47 @@ def _open_downtime_map(job_card_names):
 			},
 		)
 	return out
+
+
+# ---------------------------------------------------------------------------
+# Dashboard Number Cards (type = "Custom"): the widget renders the returned
+# value as-is, so we can show the unit next to the number ("12,5 saat").
+# ---------------------------------------------------------------------------
+
+
+def _total_downtime_hours(period):
+	"""Total downtime (hours) for "month" or "year" as a formatted string."""
+	from frappe.utils import flt, get_first_day, getdate
+
+	if not frappe.db.exists("DocType", "Downtime Entry") or not frappe.get_meta(
+		"Downtime Entry"
+	).has_field("custom_durma_saati"):
+		return "0 saat"
+
+	today = getdate()
+	if period == "month":
+		start = get_first_day(today)
+	else:
+		start = getdate(f"{today.year}-01-01")
+
+	hours = frappe.db.sql(
+		"""
+		SELECT IFNULL(SUM(custom_durma_saati), 0)
+		FROM `tabDowntime Entry`
+		WHERE docstatus < 2 AND from_time >= %s
+		""",
+		(start,),
+	)[0][0]
+
+	formatted = frappe.format(flt(hours, 1), {"fieldtype": "Float", "precision": 1})
+	return f"{formatted} saat"
+
+
+@frappe.whitelist()
+def get_downtime_hours_this_month(filters=None):
+	return _total_downtime_hours("month")
+
+
+@frappe.whitelist()
+def get_downtime_hours_this_year(filters=None):
+	return _total_downtime_hours("year")

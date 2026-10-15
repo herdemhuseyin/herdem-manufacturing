@@ -6,28 +6,57 @@ import frappe
 
 @frappe.whitelist()
 def get_job_cards(workstation):
-	"""Job cards for a workstation, including the `project` field.
+	"""Job cards for a workstation, enriched for display and search.
 
 	Wraps erpnext's own `get_job_cards` so any upstream improvements are
-	inherited, and only enriches the result with the Job Card `project`.
+	inherited, and additionally provides:
+
+	* `item_name`  - product name of the Job Card / Work Order
+	* `project`    - Job Card project, falling back to the Work Order project
+	* `pdf_files`  - technical drawing (.pdf) attachments of the Job Card /
+	  Work Order / Item, shown on the Workstation dashboard
 	"""
 	from erpnext.manufacturing.doctype.workstation.workstation import (
 		get_job_cards as core_get_job_cards,
 	)
 
+	from herdem_manufacturing.overrides.item_pdfs import get_pdf_files_batch
+
 	data = core_get_job_cards(workstation)
+	if not data:
+		return data
 
 	names = [d.name for d in data]
-	if names:
-		projects = dict(
-			frappe.get_all(
-				"Job Card",
-				filters={"name": ["in", names]},
-				fields=["name", "project"],
-				as_list=True,
-			)
+	jc_info = {
+		row["name"]: row
+		for row in frappe.get_all(
+			"Job Card",
+			filters={"name": ["in", names]},
+			fields=["name", "project", "item_name"],
 		)
-		for d in data:
-			d["project"] = projects.get(d.name)
+	}
+
+	work_orders = list({d.work_order for d in data if d.work_order})
+	wo_info = {}
+	if work_orders:
+		wo_info = {
+			row["name"]: row
+			for row in frappe.get_all(
+				"Work Order",
+				filters={"name": ["in", work_orders]},
+				fields=["name", "project", "item_name", "production_item"],
+			)
+		}
+
+	for d in data:
+		jc = jc_info.get(d.name) or {}
+		wo = wo_info.get(d.work_order) or {}
+
+		d["item_name"] = jc.get("item_name") or wo.get("item_name") or d.get("production_item")
+		d["project"] = jc.get("project") or wo.get("project")
+
+	pdf_map = get_pdf_files_batch(data)
+	for d in data:
+		d["pdf_files"] = pdf_map.get(d.name, [])
 
 	return data

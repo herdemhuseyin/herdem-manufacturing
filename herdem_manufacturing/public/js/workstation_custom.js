@@ -28,7 +28,7 @@ const herdem_workstation_job_card_template = `
 {% $.each(data, (idx, d) => { %}
 	<div class="row form-dashboard-section job-card-link form-links border-gray-200" data-name="{{d.name}}">
 		<div class="section-head section-head-job-card">
-			{{ d.operation }} - {{ d.production_item }} - {{ d.project }}
+			{{ d.operation }} - {{ d.production_item }}{% if (d.item_name && d.item_name !== d.production_item) { %} - {{ d.item_name }}{% } %} - {{ d.project }}
 			<span class="ml-2 collapse-indicator-job mb-1" style="">
 				{{frappe.utils.icon("es-line-down", "sm", "mb-1")}}
 			</span>
@@ -41,6 +41,15 @@ const herdem_workstation_job_card_template = `
 				<div class="frappe-control" title="{{__('Work Order')}}" style="text-decoration:underline">
 					{{ d.work_order_link }}
 				</div>
+				{% if(d.pdf_files) { %}
+					{% $.each(d.pdf_files, (i, f) => { %}
+					<div class="frappe-control herdem-pdf-link" title="{{__('Teknik Resim')}}" style="font-size:11px;">
+						<a href="{{ f.file_url }}" target="_blank" rel="noopener">
+							{{ "Teknik Resim : " + f.file_name }}
+						</a>
+					</div>
+					{% }); %}
+				{% } %}
 			</div>
 			<div class="form-column col-sm-2">
 				<div class="frappe-control timer" title="{{__('Timer')}}" style="text-align:center;font-size:14px;" data-job-card = {{escape(d.name)}}>
@@ -150,7 +159,8 @@ function herdem_patch_workstation_dashboard() {
 
 	const proto = WorkstationDashboard.prototype;
 
-	// Use our API so that the Job Card `project` field is available in the template.
+	// Use our API so that the Job Card `project` field is available in the
+	// template, and keep the full list around for client-side search.
 	proto.prepapre_dashboard = function () {
 		frappe.call({
 			method: "herdem_manufacturing.api.get_job_cards",
@@ -160,18 +170,62 @@ function herdem_patch_workstation_dashboard() {
 			callback: (r) => {
 				if (r.message) {
 					this.job_cards = r.message;
+					this.herdem_all_job_cards = r.message;
 					this.render_job_cards();
 				}
 			},
 		});
 	};
 
+	// Filter the listed job cards by Job Card No, Work Order No, product
+	// code/name and project (all fields provided by herdem_manufacturing.api).
+	proto.herdem_filter_job_cards = function () {
+		let cards = this.herdem_all_job_cards || this.job_cards || [];
+		const term = (this.herdem_search_term || "").toLowerCase().trim();
+		if (!term) {
+			return cards;
+		}
+		const terms = term.split(/\s+/);
+		return cards.filter((d) => {
+			const haystack = [d.name, d.work_order, d.production_item, d.item_name, d.project]
+				.filter(Boolean)
+				.join(" ")
+				.toLowerCase();
+			return terms.every((t) => haystack.includes(t));
+		});
+	};
+
 	proto.render_job_cards = function () {
+		let me = this;
+
+		// Search box (kept while filtering so the input keeps focus).
+		if (!this.$wrapper.find(".herdem-job-card-search").length) {
+			this.$wrapper.html(
+				`<div class="mb-3"><input type="text" class="form-control herdem-job-card-search" autocomplete="off"
+					placeholder="${__("Ara: İş Emri No / Üretim Emri No / Ürün Kodu / Ürün Adı / Proje No")}"
+					value="${escape(this.herdem_search_term || "")}"></div>
+				<div class="herdem-job-card-list"></div>`
+			);
+			this.$wrapper
+				.find(".herdem-job-card-search")
+				.on(
+					"input",
+					frappe.utils.debounce(function () {
+						me.herdem_search_term = $(this).val();
+						me.render_job_card_list();
+					}, 300)
+				);
+		}
+
+		this.render_job_card_list();
+	};
+
+	proto.render_job_card_list = function () {
 		let template = frappe.render_template(herdem_workstation_job_card_template, {
-			data: this.job_cards,
+			data: this.herdem_filter_job_cards(),
 		});
 
-		this.$wrapper.html(template);
+		this.$wrapper.find(".herdem-job-card-list").html(template);
 		this.prepare_timer();
 		this.toggle_job_card();
 		this.bind_events();

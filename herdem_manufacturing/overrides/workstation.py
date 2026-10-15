@@ -54,6 +54,16 @@ def _get_operator(job_card_doc):
 	return None
 
 
+def _get_item_name(job_card_doc):
+	"""Product name of the Job Card / its Work Order."""
+	item_name = job_card_doc.get("item_name")
+	if not item_name and job_card_doc.get("production_item"):
+		item_name = frappe.db.get_value("Item", job_card_doc.production_item, "item_name")
+	if not item_name and job_card_doc.get("work_order"):
+		item_name = frappe.db.get_value("Work Order", job_card_doc.work_order, "item_name")
+	return item_name
+
+
 def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_card_doc=None):
 	"""Create a (still open) Downtime Entry when a Job Card is paused."""
 	if not frappe.db.exists("DocType", "Downtime Entry"):
@@ -70,12 +80,18 @@ def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_c
 	dt.workstation = workstation
 	dt.operator = _get_operator(jc)
 	dt.from_time = from_time
-	if frappe.get_meta("Downtime Entry").has_field("custom_job_card"):
+	meta = frappe.get_meta("Downtime Entry")
+	if meta.has_field("custom_job_card"):
 		dt.custom_job_card = job_card
-	if frappe.get_meta("Downtime Entry").has_field("custom_work_order"):
+	if meta.has_field("custom_work_order"):
 		dt.custom_work_order = jc.get("work_order")
-	if frappe.get_meta("Downtime Entry").has_field("custom_durma_kodu"):
+	if meta.has_field("custom_durma_kodu"):
 		dt.custom_durma_kodu = durma_kodu
+	# product of the Work Order (production item / item name)
+	if meta.has_field("custom_malzemeürünler"):
+		dt.custom_malzemeürünler = jc.get("production_item")
+	if meta.has_field("custom_malzeme_adı"):
+		dt.custom_malzeme_adı = _get_item_name(jc)
 	dt.stop_reason = _map_stop_reason(durma_kodu)
 	# keep the existing entry format (reason text also in remarks)
 	dt.remarks = (explanation or "") or (durma_kodu or "")

@@ -160,13 +160,13 @@ after_migrate = ["herdem_manufacturing.setup.after_migrate"]
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	# Attach the Item's technical drawing (.pdf) files to every new
+	# Work Order. Job Cards show the drawing through their Work Order.
+	"Work Order": {
+		"after_insert": "herdem_manufacturing.overrides.item_pdfs.on_work_order_after_insert",
+	},
+}
 
 # Scheduled Tasks
 # ---------------

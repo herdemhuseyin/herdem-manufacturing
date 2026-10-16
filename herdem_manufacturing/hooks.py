@@ -47,6 +47,12 @@ doctype_js = {
 # header for the full explanation.
 app_include_js = ["/assets/herdem_manufacturing/js/desk_date_fix.js"]
 
+# Expose a cache-busting version (file mtime) for the downtime board renderer,
+# so the Desk page and the full-screen page can add "?v=" to its script URL.
+# nginx serves /assets with `Cache-Control: max-age=31536000`; without a version
+# a browser keeps the first copy of the (unversioned) script for a year.
+boot_session = "herdem_manufacturing.boot.boot_session"
+
 # Runs after every migrate (idempotent).
 # Creates the Downtime-Entry analysis artifacts on erbend.herdem.com only.
 after_migrate = ["herdem_manufacturing.setup.after_migrate"]

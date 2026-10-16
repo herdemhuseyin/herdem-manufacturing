@@ -20,6 +20,10 @@ def get_context(context):
 		raise frappe.Redirect
 
 	from herdem_manufacturing.api import get_active_downtimes
+	from herdem_manufacturing.boot import board_asset_version
+
+	# Cache buster for the renderer (see boot.py).
+	context.asset_version = board_asset_version()
 
 	# Server-rendered so the first paint is instant; the page keeps updating
 	# itself from the API afterwards.

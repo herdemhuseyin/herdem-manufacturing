@@ -34,6 +34,15 @@ doctype_js = {
 	"Workstation": "public/js/workstation_custom.js",
 }
 
+# Desk-wide JS
+# ------------
+# Breaks an air-datepicker <-> change-event loop that freezes the whole Desk
+# when a Dialog with a Date control carrying a `default` is shown and then
+# `dialog.set_values(...)` is called with a different value. This is exactly
+# what the Dashboard Chart (report-backed) filter dialog does. See the file
+# header for the full explanation.
+app_include_js = ["/assets/herdem_manufacturing/js/desk_date_fix.js"]
+
 # Runs after every migrate (idempotent).
 # Creates the Downtime-Entry analysis artifacts on erbend.herdem.com only.
 after_migrate = ["herdem_manufacturing.setup.after_migrate"]

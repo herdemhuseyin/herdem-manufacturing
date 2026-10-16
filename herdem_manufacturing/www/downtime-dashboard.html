@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="tr">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="robots" content="noindex" />
+		<title>Erbend · Canlı Durma Panosu</title>
+		<style>
+			html,
+			body {
+				margin: 0;
+				padding: 0;
+				background: #0b1220;
+				min-height: 100%;
+			}
+		</style>
+		<script>
+			window.HERDEM_DOWNTIMES = {{ downtimes | tojson }};
+		</script>
+	</head>
+	<body>
+		<div id="hdt-app"></div>
+		<script src="/assets/herdem_manufacturing/js/downtime_dashboard.js"></script>
+		<script>
+			(function () {
+				var app = document.getElementById("hdt-app");
+				if (!window.herdem_downtime) {
+					app.innerHTML =
+						'<div style="color:#fca5a5;font-family:sans-serif;padding:40px">' +
+						"Durma panosu yüklenemedi (downtime_dashboard.js bulunamadı)." +
+						"</div>";
+					return;
+				}
+				window.herdem_downtime.mount(app, {
+					data: window.HERDEM_DOWNTIMES || [],
+					title: "Erbend · Canlı Durma Panosu",
+					fullscreenButton: true,
+				});
+			})();
+		</script>
+	</body>
+</html>

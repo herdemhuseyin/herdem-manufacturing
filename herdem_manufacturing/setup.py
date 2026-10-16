@@ -16,6 +16,9 @@ DOWNTIME_SITE = "erbend.herdem.com"
 REPORT_NAME = "Durma Analizi"
 DASHBOARD_NAME = "Üretim Durma Analizi"
 WORKSPACE_LABEL = "Durma Analizi"
+# Live downtime board: a Desk page + a full-screen web page (see api.get_active_downtimes).
+DESK_PAGE_NAME = "durma-panosu"
+WEB_PAGE_ROUTE = "/downtime-dashboard"
 
 # Frappe's Link dropdown fetches at most this many rows
 # (System Settings -> Link Field Results Limit, default 10, hard max 50). The
@@ -266,19 +269,32 @@ def cleanup_stale_chart_filters():
 			)
 
 
+def _workspace_shortcut_specs(dashboard_name):
+	"""Shortcuts shown on the Durma Analizi workspace (order = display order)."""
+	return [
+		{"type": "Dashboard", "link_to": dashboard_name, "label": "Durma Panosu", "color": "Blue"},
+		{"type": "Page", "link_to": DESK_PAGE_NAME, "label": "Canlı Durma Panosu", "color": "Red"},
+		{
+			"type": "URL",
+			"link_to": "",
+			"url": WEB_PAGE_ROUTE,
+			"label": "Tam Ekran Durma Panosu",
+			"color": "Green",
+		},
+		{"type": "Report", "link_to": REPORT_NAME, "label": "Durma Analizi Raporu", "color": "Orange"},
+	]
+
+
+def _shortcut_block_id(label):
+	return "herdem_downtime_" + frappe.scrub(label).replace("_", "-")
+
+
 def _ensure_workspace(dashboard_name):
+	specs = _workspace_shortcut_specs(dashboard_name)
+
 	existing = frappe.db.get_value("Workspace", {"label": WORKSPACE_LABEL})
 	if existing:
-		# keep the report shortcut pointing at the current report name
-		ws = frappe.get_doc("Workspace", existing)
-		changed = False
-		for sc in ws.shortcuts:
-			if sc.type == "Report" and sc.link_to != REPORT_NAME:
-				sc.link_to = REPORT_NAME
-				changed = True
-		if changed:
-			ws.flags.ignore_permissions = True
-			ws.save(ignore_permissions=True)
+		_sync_workspace(existing, specs)
 		return
 
 	content = [
@@ -286,18 +302,16 @@ def _ensure_workspace(dashboard_name):
 			"id": "herdem_downtime_hdr",
 			"type": "header",
 			"data": {"text": '<span class="h4"><b>Durma Analizi</b></span>', "col": 12},
-		},
-		{
-			"id": "herdem_downtime_sc1",
-			"type": "shortcut",
-			"data": {"shortcut_name": "Durma Panosu", "col": 6},
-		},
-		{
-			"id": "herdem_downtime_sc2",
-			"type": "shortcut",
-			"data": {"shortcut_name": "Durma Analizi Raporu", "col": 6},
-		},
+		}
 	]
+	for spec in specs:
+		content.append(
+			{
+				"id": _shortcut_block_id(spec["label"]),
+				"type": "shortcut",
+				"data": {"shortcut_name": spec["label"], "col": 6},
+			}
+		)
 
 	ws = frappe.new_doc("Workspace")
 	ws.label = WORKSPACE_LABEL
@@ -307,25 +321,58 @@ def _ensure_workspace(dashboard_name):
 	ws.icon = "file"
 	ws.sequence_id = 9.0
 	ws.content = json.dumps(content)
-	ws.append(
-		"shortcuts",
-		{
-			"type": "Dashboard",
-			"link_to": dashboard_name,
-			"label": "Durma Panosu",
-			"color": "Blue",
-		},
-	)
-	ws.append(
-		"shortcuts",
-		{
-			"type": "Report",
-			"link_to": REPORT_NAME,
-			"label": "Durma Analizi Raporu",
-			"color": "Orange",
-		},
-	)
+	for spec in specs:
+		ws.append("shortcuts", spec)
 	ws.insert(ignore_permissions=True)
+
+
+def _sync_workspace(ws_name, specs):
+	"""Keep an existing workspace's shortcuts and content up to date.
+
+	Workspaces are user-facing and can be edited, so this only adds what is
+	missing and re-points known shortcuts (e.g. after a report rename); it never
+	removes anything the user added.
+	"""
+	ws = frappe.get_doc("Workspace", ws_name)
+	changed = False
+
+	by_label = {sc.label: sc for sc in ws.shortcuts}
+	for spec in specs:
+		sc = by_label.get(spec["label"])
+		if not sc:
+			ws.append("shortcuts", spec)
+			changed = True
+			continue
+		for field in ("type", "link_to", "url", "color"):
+			wanted = spec.get(field)
+			if wanted is not None and sc.get(field) != wanted:
+				sc.set(field, wanted)
+				changed = True
+
+	content = frappe.parse_json(ws.content) if ws.content else []
+	if not isinstance(content, list):
+		content = []
+	present = {
+		block.get("data", {}).get("shortcut_name")
+		for block in content
+		if isinstance(block, dict) and block.get("type") == "shortcut"
+	}
+	for spec in specs:
+		if spec["label"] in present:
+			continue
+		content.append(
+			{
+				"id": _shortcut_block_id(spec["label"]),
+				"type": "shortcut",
+				"data": {"shortcut_name": spec["label"], "col": 6},
+			}
+		)
+		changed = True
+
+	if changed:
+		ws.content = json.dumps(content)
+		ws.flags.ignore_permissions = True
+		ws.save(ignore_permissions=True)
 
 
 def _set_report_disabled(disabled):

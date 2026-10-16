@@ -8,6 +8,23 @@
 # These methods used to live directly in
 # erpnext/manufacturing/doctype/workstation/workstation.py. They have been
 # moved here so that `bench update` no longer has to patch erpnext core files.
+#
+# Downtime Entry lifecycle
+# ------------------------
+# A workstation is "down" while it has an open Downtime Entry (`to_time` not
+# set). In practice an entry must be closed as soon as the workstation starts
+# running again, no matter *how* the operator started it. There are three ways
+# that happened in the field and all three are handled here:
+#
+#   1. Resume via the pause dialog      -> HerdemWorkstation.resume_job
+#   2. Pause again (a new entry)        -> the previous entry is closed first
+#   3. Start / resume work on any Job   -> on_job_card_change (doc_events), also
+#      Card of the workstation             closes entries left over when the
+#                                          operator switched Job Card or the
+#                                          Job Card was completed
+#
+# Without (2) and (3) a workstation that was started "the normal way" kept a
+# stale open entry and the live board kept showing it as stopped.
 
 from datetime import timedelta
 
@@ -39,6 +56,13 @@ def _downtime_enabled():
 	return frappe.local.site in DOWNTIME_ENTRY_SITES
 
 
+def _downtime_ready():
+	"""True when the Downtime Entry doctype + the Herdem custom fields exist."""
+	if not frappe.db.exists("DocType", "Downtime Entry"):
+		return False
+	return frappe.get_meta("Downtime Entry").has_field("custom_job_card")
+
+
 def _map_stop_reason(durma_kodu):
 	if not durma_kodu:
 		return "Other"
@@ -64,9 +88,141 @@ def _get_item_name(job_card_doc):
 	return item_name
 
 
+# ---------------------------------------------------------------------------
+# "Is the workstation running?" helpers
+# ---------------------------------------------------------------------------
+
+
+def get_producing_workstations():
+	"""Workstations that currently have a Job Card in progress.
+
+	A Job Card counts as "in progress" when it is not cancelled, its status is
+	``Work In Progress`` and it still has an open (to_time-less) time log. A
+	workstation that is producing cannot be in downtime, so the live board
+	ignores any stale open Downtime Entry for it.
+
+	The open-time-log check matters: old Job Cards can be left with a ``Work In
+	Progress`` status (or stray unclosed time logs) and must not mark a
+	workstation as running.
+	"""
+	if not frappe.db.exists("DocType", "Job Card"):
+		return set()
+
+	jobs = frappe.get_all(
+		"Job Card",
+		filters={"docstatus": ["<", 2], "status": "Work In Progress"},
+		pluck="name",
+	)
+	if not jobs:
+		return set()
+
+	running = frappe.get_all(
+		"Job Card Time Log",
+		filters={
+			"parent": ["in", jobs],
+			"from_time": ["is", "set"],
+			"to_time": ["is", "not set"],
+		},
+		pluck="parent",
+		distinct=True,
+	)
+	if not running:
+		return set()
+
+	return set(
+		frappe.get_all(
+			"Job Card",
+			filters={"name": ["in", running], "workstation": ["is", "set"]},
+			pluck="workstation",
+			distinct=True,
+		)
+	)
+
+
+def get_running_job_start(workstation):
+	"""Return ``(job_card, start_datetime)`` of the in-progress job on a workstation.
+
+	``(None, None)`` when the workstation is not currently producing.
+	"""
+	jobs = frappe.get_all(
+		"Job Card",
+		filters={"docstatus": ["<", 2], "status": "Work In Progress", "workstation": workstation},
+		pluck="name",
+	)
+	if not jobs:
+		return None, None
+
+	logs = frappe.get_all(
+		"Job Card Time Log",
+		filters={
+			"parent": ["in", jobs],
+			"from_time": ["is", "set"],
+			"to_time": ["is", "not set"],
+		},
+		fields=["parent", "from_time"],
+		order_by="from_time desc",
+		limit=1,
+	)
+	if not logs:
+		return None, None
+
+	return logs[0].parent, get_datetime(logs[0].from_time)
+
+
+def _safe_to_time(to_time, from_time):
+	"""Never return a to_time <= from_time (keeps resume from ever failing)."""
+	from_dt = get_datetime(from_time)
+	to_dt = get_datetime(to_time) if to_time else now_datetime()
+	if to_dt <= from_dt:
+		to_dt = now_datetime()
+		if to_dt <= from_dt:
+			to_dt = from_dt + timedelta(minutes=1)
+	return to_dt
+
+
+def close_open_downtime_entries(workstation=None, job_card=None, to_time=None, employee=None):
+	"""Close every open Downtime Entry matching a Workstation and/or Job Card.
+
+	Closing means "the workstation is running again", so it is applied to *all*
+	open entries of the workstation, not just the paused Job Card: an operator
+	who starts a different Job Card without resuming the paused one must not
+	leave a stale "stopped" row behind.
+	"""
+	if not _downtime_enabled() or not _downtime_ready():
+		return []
+
+	or_filters = []
+	if workstation:
+		or_filters.append(["workstation", "=", workstation])
+	if job_card:
+		or_filters.append(["custom_job_card", "=", job_card])
+	if not or_filters:
+		return []
+
+	names = frappe.get_all(
+		"Downtime Entry",
+		filters={"to_time": ["is", "not set"], "docstatus": ["<", 2]},
+		or_filters=or_filters,
+		pluck="name",
+	)
+
+	closed = []
+	for name in names:
+		dt = frappe.get_doc("Downtime Entry", name)
+		dt.to_time = _safe_to_time(to_time, dt.from_time)
+		if employee and not dt.operator:
+			dt.operator = employee
+		dt.flags.ignore_permissions = True
+		# closing must never fail on an unrelated missing mandatory field
+		dt.flags.ignore_mandatory = True
+		dt.save(ignore_permissions=True)
+		closed.append(name)
+	return closed
+
+
 def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_card_doc=None):
 	"""Create a (still open) Downtime Entry when a Job Card is paused."""
-	if not frappe.db.exists("DocType", "Downtime Entry"):
+	if not _downtime_ready():
 		return None
 
 	jc = job_card_doc or frappe.get_doc("Job Card", job_card)
@@ -75,6 +231,11 @@ def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_c
 	if jc.get("time_logs"):
 		from_time = jc.time_logs[-1].to_time
 	from_time = from_time or now_datetime()
+
+	# A workstation can only be down once: close any entry that is still open
+	# for it before opening a new one (keeps durations honest and prevents the
+	# duplicate-open entries that made the board show stale stops).
+	close_open_downtime_entries(workstation=workstation, to_time=from_time)
 
 	dt = frappe.new_doc("Downtime Entry")
 	dt.workstation = workstation
@@ -100,38 +261,153 @@ def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_c
 	return dt
 
 
-def _complete_downtime_entry(job_card, to_time, employee=None):
-	"""Complete the open Downtime Entry of a Job Card when it is resumed."""
-	if not frappe.db.exists("DocType", "Downtime Entry"):
-		return None
-	if not frappe.get_meta("Downtime Entry").has_field("custom_job_card"):
-		return None
-
-	names = frappe.get_all(
-		"Downtime Entry",
-		filters={"custom_job_card": job_card, "to_time": ["is", "not set"]},
-		order_by="creation desc",
-		limit=1,
-		pluck="name",
+def _complete_downtime_entry(job_card, to_time, employee=None, workstation=None):
+	"""Complete the open Downtime Entry(s) when a Job Card is resumed."""
+	return close_open_downtime_entries(
+		workstation=workstation,
+		job_card=job_card,
+		to_time=to_time,
+		employee=employee,
 	)
-	if not names:
-		return None
 
-	dt = frappe.get_doc("Downtime Entry", names[0])
-	from_dt = get_datetime(dt.from_time)
-	to_dt = get_datetime(to_time) if to_time else now_datetime()
-	if to_dt <= from_dt:
-		# never fail resume because of an odd time entry: fall back to "now"
-		to_dt = now_datetime()
-		if to_dt <= from_dt:
-			to_dt = from_dt + timedelta(minutes=1)
 
-	dt.to_time = to_dt
-	if employee and not dt.operator:
-		dt.operator = employee
-	dt.flags.ignore_permissions = True
-	dt.save(ignore_permissions=True)
-	return dt
+# ---------------------------------------------------------------------------
+# Job Card reconciliation (doc_events: on_update / on_cancel)
+# ---------------------------------------------------------------------------
+
+
+def on_job_card_change(doc, method=None):
+	"""Reconcile open Downtime Entries whenever a Job Card is saved.
+
+	Registered for Job Card ``on_update`` and ``on_cancel`` (see hooks.py):
+
+	* A running Job Card (status ``Work In Progress`` with an open time log)
+	  means its workstation is producing again, so every open Downtime Entry of
+	  that workstation is closed - at the moment work (re)started.
+	* A submitted / cancelled Job Card can never be paused again, so its own
+	  open Downtime Entry is closed too.
+
+	It also keeps an ad-hoc ("Fason İşlem" / "Acil İşlem") Work Order in sync:
+	such orders have no stock effect, so the Job Card is what moves them from
+	"Not Started" to "In Process" / "Completed".
+	"""
+	_update_adhoc_work_order(doc)
+
+	if not _downtime_enabled() or not _downtime_ready():
+		return
+
+	open_log = None
+	for row in reversed(doc.get("time_logs") or []):
+		if row.get("from_time") and not row.get("to_time"):
+			open_log = row
+			break
+
+	docstatus = int(doc.docstatus or 0)
+
+	if open_log and doc.get("workstation") and doc.status == "Work In Progress" and docstatus < 2:
+		close_open_downtime_entries(workstation=doc.workstation, to_time=open_log.from_time)
+
+	if docstatus in (1, 2):
+		to_time = doc.get("actual_end_date") or now_datetime()
+		close_open_downtime_entries(job_card=doc.name, to_time=to_time)
+
+
+def _update_adhoc_work_order(job_card):
+	"""Move an ad-hoc Work Order with its Job Card (no stock entries involved)."""
+	work_order = job_card.get("work_order")
+	if not work_order:
+		return
+
+	from herdem_manufacturing.overrides.work_order import ADHOC_ITEM_CODES
+
+	production_item = frappe.db.get_value("Work Order", work_order, "production_item")
+	if production_item not in ADHOC_ITEM_CODES:
+		return
+
+	wo = frappe.get_doc("Work Order", work_order)
+	if wo.docstatus != 1:
+		return
+
+	# NOTE: produced_qty is deliberately *not* written here. ERPNext's Job Card
+	# cancel check (`JobCard.validate_produced_quantity`) compares the Work
+	# Order's produced_qty against the completed qty of the *remaining*
+	# submitted Job Cards; a produced_qty that is not backed by a Manufacturing
+	# stock entry would then block cancelling the Job Card ("Kindly cancel the
+	# Manufacturing Entries first..."). The Work Order status is derived from
+	# the Job Cards in overrides/work_order.py instead.
+	wo.update_status()
+
+
+# ---------------------------------------------------------------------------
+# One-off / maintenance repair
+# ---------------------------------------------------------------------------
+
+
+def reconcile_producing_downtime_entries(dry_run=True):
+	"""Close the open Downtime Entries of workstations that are *running again*.
+
+	Historical repair for entries that were never closed before the lifecycle
+	fixes above. Only workstations that are producing right now are touched
+	(a running workstation cannot be down), so entries of genuinely stopped
+	workstations are left alone.
+
+	Call with ``bench execute``::
+
+	    bench --site erbend.herdem.com execute \
+	        herdem_manufacturing.overrides.workstation.reconcile_producing_downtime_entries
+
+	Returns a ``{"dry_run", "closed", "skipped", "log"}`` dict; pass
+	``dry_run=False`` to actually write.
+	"""
+	if not _downtime_ready():
+		return {"dry_run": dry_run, "closed": [], "skipped": [], "log": ["downtime not provisioned"]}
+
+	log = []
+	closed = []
+	skipped = []
+
+	for workstation in sorted(get_producing_workstations()):
+		job_card, start = get_running_job_start(workstation)
+
+		open_entries = frappe.get_all(
+			"Downtime Entry",
+			filters={"workstation": workstation, "docstatus": ["<", 2], "to_time": ["is", "not set"]},
+			fields=["name", "from_time"],
+			order_by="from_time asc",
+		)
+		if not open_entries:
+			continue
+
+		# Any other entry of the workstation (open or already closed) bounds a
+		# stale open entry: a newer downtime can not overlap an older one.
+		all_from = frappe.get_all(
+			"Downtime Entry",
+			filters={"workstation": workstation, "docstatus": ["<", 2]},
+			pluck="from_time",
+		)
+		boundaries = [get_datetime(v) for v in all_from if v]
+
+		for e in open_entries:
+			from_dt = get_datetime(e.from_time)
+			candidates = [b for b in boundaries if b > from_dt]
+			if start and start > from_dt:
+				candidates.append(start)
+			if not candidates:
+				log.append(f"KEEP  {e.name} {workstation} {e.from_time} (no boundary)")
+				skipped.append(e.name)
+				continue
+
+			to_time = min(candidates)
+			log.append(f"CLOSE {e.name} {workstation} {e.from_time} -> {to_time} (resumed on {job_card})")
+			closed.append(e.name)
+			if not dry_run:
+				dt = frappe.get_doc("Downtime Entry", e.name)
+				dt.to_time = to_time
+				dt.flags.ignore_permissions = True
+				dt.flags.ignore_mandatory = True
+				dt.save(ignore_permissions=True)
+
+	return {"dry_run": dry_run, "closed": closed, "skipped": skipped, "log": log}
 
 
 class HerdemWorkstation(Workstation):
@@ -181,6 +457,6 @@ class HerdemWorkstation(Workstation):
 		docJobCard = frappe.get_doc("Job Card", job_card)
 
 		if _downtime_enabled():
-			_complete_downtime_entry(job_card, from_time, employee)
+			_complete_downtime_entry(job_card, from_time, employee, workstation=self.name)
 
 		return docJobCard

@@ -408,11 +408,108 @@ function herdem_patch_workstation_dashboard() {
 	};
 }
 
+// Off-plan / ad-hoc work is requested for erbend.herdem.com only (see
+// setup.ensure_adhoc_job_setup). The buttons open a Work Order + Job Card for
+// the "FASON İŞLEM" / "ACİL İŞLEM" item of the current workstation.
+const HERDEM_ADHOC_SITES = ["erbend.herdem.com"];
+
+function herdem_add_adhoc_buttons(frm) {
+	if (!HERDEM_ADHOC_SITES.includes(frappe.boot.sitename)) {
+		return;
+	}
+	const group = __("Fason / Acil İşlem");
+	if (!frm.custom_buttons || !frm.custom_buttons[__("Fason İşlem")]) {
+		frm.add_custom_button(
+			__("Fason İşlem"),
+			() => herdem_open_adhoc_dialog(frm, "Fason İşlem"),
+			group
+		);
+	}
+	if (!frm.custom_buttons || !frm.custom_buttons[__("Acil İşlem")]) {
+		frm.add_custom_button(
+			__("Acil İşlem"),
+			() => herdem_open_adhoc_dialog(frm, "Acil İşlem"),
+			group
+		);
+	}
+}
+
+function herdem_open_adhoc_dialog(frm, islem_tipi) {
+	const is_fason = islem_tipi === "Fason İşlem";
+
+	const fields = [
+		{
+			fieldtype: "Link",
+			fieldname: "operation",
+			options: "Operation",
+			label: __("Operasyon"),
+			reqd: 1,
+		},
+		{ fieldtype: "Data", fieldname: "parca", label: __("Parça / İş"), reqd: 1 },
+		{ fieldtype: "Float", fieldname: "qty", label: __("Adet"), default: 1, reqd: 1 },
+	];
+
+	if (is_fason) {
+		fields.push(
+			{ fieldtype: "Data", fieldname: "musteri_tedarikci", label: __("Müşteri / Tedarikçi") },
+			{ fieldtype: "Data", fieldname: "gelen_parca", label: __("Gelen Parça") }
+		);
+	} else {
+		fields.push(
+			{
+				fieldtype: "Link",
+				fieldname: "ilgili_uretim_emri",
+				options: "Work Order",
+				label: __("İlgili Üretim Emri"),
+			},
+			{
+				fieldtype: "Link",
+				fieldname: "ilgili_is_emri",
+				options: "Job Card",
+				label: __("İlgili İş Emri"),
+			}
+		);
+	}
+
+	fields.push(
+		{ fieldtype: "Data", fieldname: "isteyen", label: __("İsteyen Kişi") },
+		{ fieldtype: "Small Text", fieldname: "aciklama", label: __("Açıklama") }
+	);
+
+	const dialog = new frappe.ui.Dialog({
+		title: `${islem_tipi} - ${frm.doc.name}`,
+		fields: fields,
+		primary_action_label: __("Oluştur"),
+		primary_action(values) {
+			frappe.call({
+				method: "herdem_manufacturing.api.create_adhoc_job",
+				args: Object.assign({ workstation: frm.doc.name, islem_tipi: islem_tipi }, values),
+				freeze: true,
+				freeze_message: __("İş emri oluşturuluyor..."),
+				callback: (r) => {
+					if (!r.message) {
+						return;
+					}
+					dialog.hide();
+					frappe.show_alert({
+						message: __("Oluşturuldu: İş Emri {0}", [r.message.job_card]),
+						indicator: "green",
+					});
+					frm.reload_doc();
+				},
+			});
+		},
+	});
+
+	dialog.show();
+}
+
 frappe.ui.form.on("Workstation", {
 	onload(frm) {
 		herdem_patch_workstation_dashboard();
 	},
 	refresh(frm) {
 		herdem_patch_workstation_dashboard();
+		herdem_add_adhoc_buttons(frm);
 	},
 });

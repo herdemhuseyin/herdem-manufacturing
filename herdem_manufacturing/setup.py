@@ -26,6 +26,76 @@ WEB_PAGE_ROUTE = "/downtime-dashboard"
 # raise it on erbend. Example: 20 Durma Kodu codes were only showing 10.
 LINK_RESULTS_LIMIT = 50
 
+# ---------------------------------------------------------------------------
+# Ad-hoc / off-plan work: "Fason İşlem" (parts brought from outside) and
+# "Acil İşlem" (internal emergency jobs). Each is a dedicated (non-stock) item;
+# a Job Card on the chosen workstation is opened through api.create_adhoc_job,
+# so these jobs feed the live downtime board and the machine time exactly like
+# planned production.
+# ---------------------------------------------------------------------------
+ADHOC_ITEM_GROUP = "Fason ve Acil İşlemler"
+ADHOC_ITEM_CODES = ["FASON İŞLEM", "ACİL İŞLEM"]
+# BOM raw material: a Work Order requires a BOM in this ERPNext build, and a BOM
+# requires at least one raw material. This item is only a placeholder (the WO is
+# created with skip_transfer, so nothing is ever transferred/consumed).
+ADHOC_INPUT_ITEM = "İŞLEM GİRDİSİ"
+
+ADHOC_WO_FIELDS = [
+	{
+		"fieldname": "custom_islem_tipi",
+		"label": "İşlem Tipi",
+		"fieldtype": "Select",
+		"options": "Fason İşlem\nAcil İşlem",
+		"insert_after": "production_item",
+		"read_only": 1,
+		"in_standard_filter": 1,
+	},
+	{
+		"fieldname": "custom_parca",
+		"label": "Parça / İş",
+		"fieldtype": "Data",
+		"insert_after": "custom_islem_tipi",
+	},
+	{
+		"fieldname": "custom_isteyen",
+		"label": "İsteyen Kişi",
+		"fieldtype": "Data",
+		"insert_after": "custom_parca",
+	},
+	{
+		"fieldname": "custom_musteri_tedarikci",
+		"label": "Müşteri / Tedarikçi",
+		"fieldtype": "Data",
+		"insert_after": "custom_isteyen",
+	},
+	{
+		"fieldname": "custom_gelen_parca",
+		"label": "Gelen Parça",
+		"fieldtype": "Data",
+		"insert_after": "custom_musteri_tedarikci",
+	},
+	{
+		"fieldname": "custom_ilgili_uretim_emri",
+		"label": "İlgili Üretim Emri",
+		"fieldtype": "Link",
+		"options": "Work Order",
+		"insert_after": "custom_gelen_parca",
+	},
+	{
+		"fieldname": "custom_ilgili_is_emri",
+		"label": "İlgili İş Emri",
+		"fieldtype": "Link",
+		"options": "Job Card",
+		"insert_after": "custom_ilgili_uretim_emri",
+	},
+	{
+		"fieldname": "custom_islem_aciklama",
+		"label": "Açıklama",
+		"fieldtype": "Small Text",
+		"insert_after": "custom_ilgili_is_emri",
+	},
+]
+
 DOWNTIME_ENTRY_FIELDS = [
 	{
 		"fieldname": "custom_job_card",
@@ -136,6 +206,7 @@ def after_migrate():
 		ensure_downtime_reports()
 		ensure_downtime_dashboard()
 		ensure_link_field_results_limit()
+		ensure_adhoc_job_setup()
 		_set_report_disabled(False)
 	else:
 		_set_report_disabled(True)
@@ -191,6 +262,105 @@ def ensure_downtime_custom_fields():
 		cf.module = "Herdem Manufacturing"
 		cf.insert(ignore_permissions=True)
 		frappe.clear_cache(doctype="Downtime Entry")
+
+
+# ---------------------------------------------------------------------------
+# Ad-hoc work setup: FASON İŞLEM / ACİL İŞLEM items + placeholder BOM + the
+# Work Order fields that describe the request.
+# ---------------------------------------------------------------------------
+
+
+def _default_company():
+	return (
+		frappe.db.get_single_value("Global Defaults", "default_company")
+		or frappe.defaults.get_global_default("company")
+		or frappe.db.get_value("Company", {}, "name")
+	)
+
+
+def _ensure_item_group(name):
+	if frappe.db.exists("Item Group", name):
+		return name
+	parent = "All Item Groups"
+	if not frappe.db.exists("Item Group", parent):
+		parent = frappe.db.get_value("Item Group", {"is_group": 1}, "name")
+	group = frappe.new_doc("Item Group")
+	group.item_group_name = name
+	group.parent_item_group = parent
+	group.is_group = 0
+	group.insert(ignore_permissions=True)
+	return group.name
+
+
+def _ensure_item(item_code, item_group):
+	if frappe.db.exists("Item", item_code):
+		return item_code
+	uom = "Nos" if frappe.db.exists("UOM", "Nos") else frappe.db.get_value("UOM", {}, "name")
+	item = frappe.new_doc("Item")
+	item.item_code = item_code
+	item.item_name = item_code
+	item.item_group = item_group
+	item.stock_uom = uom
+	item.is_stock_item = 0
+	item.is_sales_item = 0
+	item.is_purchase_item = 0
+	item.description = item_code
+	if frappe.get_meta("Item").has_field("aciklama"):
+		item.aciklama = item_code
+	item.insert(ignore_permissions=True)
+	return item.name
+
+
+def _ensure_adhoc_bom(item_code):
+	"""A Work Order needs a BOM in this build; use one placeholder BOM per item.
+
+	The BOM has no operations (the operation is chosen per ad-hoc job) and a
+	single placeholder raw material (never transferred: the WO is created with
+	``skip_transfer``).
+	"""
+	existing = frappe.db.get_value(
+		"BOM", {"item": item_code, "is_active": 1, "is_default": 1, "docstatus": 1}, "name"
+	)
+	if existing:
+		return existing
+
+	company = _default_company()
+	bom = frappe.new_doc("BOM")
+	bom.item = item_code
+	bom.quantity = 1
+	bom.uom = frappe.db.get_value("Item", item_code, "stock_uom") or "Nos"
+	bom.company = company
+	bom.currency = frappe.get_cached_value("Company", company, "default_currency")
+	bom.conversion_rate = 1
+	bom.rm_cost_as_per = "Valuation Rate"
+	bom.is_active = 1
+	bom.is_default = 1
+	bom.with_operations = 0
+	bom.append("items", {"item_code": ADHOC_INPUT_ITEM, "qty": 1, "uom": bom.uom, "rate": 0})
+	bom.insert(ignore_permissions=True)
+	bom.submit()
+	return bom.name
+
+
+def _ensure_adhoc_wo_fields():
+	for spec in ADHOC_WO_FIELDS:
+		if frappe.db.exists("Custom Field", {"dt": "Work Order", "fieldname": spec["fieldname"]}):
+			continue
+		cf = frappe.new_doc("Custom Field")
+		cf.update(spec)
+		cf.dt = "Work Order"
+		cf.module = "Herdem Manufacturing"
+		cf.insert(ignore_permissions=True)
+	frappe.clear_cache(doctype="Work Order")
+
+
+def ensure_adhoc_job_setup():
+	group = _ensure_item_group(ADHOC_ITEM_GROUP)
+	_ensure_item(ADHOC_INPUT_ITEM, group)
+	for item_code in ADHOC_ITEM_CODES:
+		_ensure_item(item_code, group)
+		_ensure_adhoc_bom(item_code)
+	_ensure_adhoc_wo_fields()
 
 
 def ensure_downtime_dashboard():

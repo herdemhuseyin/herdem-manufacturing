@@ -12,6 +12,9 @@ app_license = "gpl-3.0"
 override_doctype_class = {
 	"Workstation": "herdem_manufacturing.overrides.workstation.HerdemWorkstation",
 	"Job Card": "herdem_manufacturing.overrides.job_card.HerdemJobCard",
+	# Ad-hoc ("Fason İşlem" / "Acil İşlem") orders have no stock effect; derive
+	# their status from their Job Cards instead of from stock entries.
+	"Work Order": "herdem_manufacturing.overrides.work_order.HerdemWorkOrder",
 	# Custom DocTypes moved from erpnext core into this app.
 	"OneriForm": "herdem_manufacturing.herdem_manufacturing.doctype.oneriform.oneriform.OneriForm",
 	"Uygunsuzluk Kat": "herdem_manufacturing.herdem_manufacturing.doctype.uygunsuzluk_kat.uygunsuzluk_kat.UygunsuzlukKat",
@@ -32,6 +35,7 @@ override_whitelisted_methods = {
 # --------------------------------------------
 doctype_js = {
 	"Workstation": "public/js/workstation_custom.js",
+	"Work Order": "public/js/work_order_custom.js",
 }
 
 # Desk-wide JS
@@ -188,6 +192,13 @@ doc_events = {
 	# Keep custom_durma_saati (hours) in sync with downtime (minutes).
 	"Downtime Entry": {
 		"validate": "herdem_manufacturing.overrides.downtime_entry.on_validate",
+	},
+	# Close stale Downtime Entries when a Job Card starts/finishes work, so a
+	# workstation that runs again (e.g. the operator started another Job Card
+	# instead of using Resume) does not stay on the live downtime board.
+	"Job Card": {
+		"on_update": "herdem_manufacturing.overrides.workstation.on_job_card_change",
+		"on_cancel": "herdem_manufacturing.overrides.workstation.on_job_card_change",
 	},
 }
 

@@ -183,6 +183,17 @@ def get_active_downtimes():
 		latest.setdefault(row.workstation, row)
 	rows = list(latest.values())
 
+	# A workstation that is producing right now cannot be in downtime. This
+	# guards the board against any open Downtime Entry that was left behind
+	# (e.g. work was started on another Job Card instead of using Resume).
+	from herdem_manufacturing.overrides.workstation import get_producing_workstations
+
+	producing = get_producing_workstations()
+	if producing:
+		rows = [r for r in rows if r.workstation not in producing]
+	if not rows:
+		return []
+
 	ws_names = [r.workstation for r in rows if r.workstation]
 	ws_info = {}
 	if ws_names:
@@ -280,3 +291,113 @@ def get_downtime_hours_this_month(filters=None):
 @frappe.whitelist()
 def get_downtime_hours_this_year(filters=None):
 	return _total_downtime_hours("year")
+
+
+# ---------------------------------------------------------------------------
+# Ad-hoc / off-plan work: "Fason İşlem" (parts brought from outside) and
+# "Acil İşlem" (internal emergency jobs).
+#
+# Each type is a dedicated (non-stock) item, so the job shows up as its own
+# product on the live downtime board and in the analysis reports. A Work Order
+# + Job Card is opened on the chosen workstation, and the operator then uses the
+# normal Start / Pause / Resume flow. See setup.ensure_adhoc_job_setup.
+# ---------------------------------------------------------------------------
+
+ADHOC_JOB_ITEMS = {
+	"Fason İşlem": "FASON İŞLEM",
+	"Acil İşlem": "ACİL İŞLEM",
+}
+
+
+@frappe.whitelist()
+def create_adhoc_job(
+	workstation,
+	islem_tipi,
+	parca,
+	qty=1,
+	operation=None,
+	musteri_tedarikci=None,
+	gelen_parca=None,
+	ilgili_uretim_emri=None,
+	ilgili_is_emri=None,
+	aciklama=None,
+	isteyen=None,
+):
+	"""Open a "Fason İşlem" / "Acil İşlem" Work Order + Job Card on a workstation.
+
+	Returns ``{"work_order": ..., "job_card": ...}``.
+	"""
+	from frappe.utils import flt
+
+	msg = frappe._
+
+	item_code = ADHOC_JOB_ITEMS.get(islem_tipi)
+	if not item_code:
+		frappe.throw(msg("Geçersiz işlem tipi: {0}").format(islem_tipi))
+	if frappe.session.user == "Guest" or not frappe.has_permission("Workstation", "read"):
+		frappe.throw(msg("Yetkiniz yok"), frappe.PermissionError)
+	if not frappe.db.exists("Workstation", workstation):
+		frappe.throw(msg("İş istasyonu bulunamadı: {0}").format(workstation))
+	if not operation or not frappe.db.exists("Operation", operation):
+		frappe.throw(msg("Operasyon gerekli"))
+	if not frappe.db.exists("Item", item_code):
+		frappe.throw(msg("{0} ürünü tanımlı değil").format(item_code))
+
+	bom = frappe.db.get_value(
+		"BOM", {"item": item_code, "is_active": 1, "is_default": 1, "docstatus": 1}, "name"
+	)
+	if not bom:
+		frappe.throw(msg("{0} için aktif BOM bulunamadı").format(item_code))
+
+	qty = flt(qty) or 1
+	company = (
+		frappe.db.get_single_value("Global Defaults", "default_company")
+		or frappe.defaults.get_global_default("company")
+		or frappe.db.get_value("Company", {}, "name")
+	)
+
+	wo = frappe.new_doc("Work Order")
+	wo.company = company
+	wo.production_item = item_code
+	wo.bom_no = bom
+	wo.qty = qty
+	# no material transfer for ad-hoc jobs (the BOM raw material is a placeholder)
+	wo.skip_transfer = 1
+	meta = frappe.get_meta("Work Order")
+	for field, value in (
+		("custom_islem_tipi", islem_tipi),
+		("custom_parca", parca),
+		("custom_isteyen", isteyen),
+		("custom_musteri_tedarikci", musteri_tedarikci),
+		("custom_gelen_parca", gelen_parca),
+		("custom_ilgili_uretim_emri", ilgili_uretim_emri),
+		("custom_ilgili_is_emri", ilgili_is_emri),
+		("custom_islem_aciklama", aciklama),
+	):
+		if meta.has_field(field):
+			wo.set(field, value)
+
+	# operation + workstation chosen at creation time (the BOM has no operations).
+	# time_in_mins is a nominal value; the real machine time comes from the Job
+	# Card time logs.
+	wo.append("operations", {"operation": operation, "workstation": workstation, "time_in_mins": 1})
+	wo.flags.ignore_permissions = True
+	wo.insert(ignore_permissions=True)
+	wo.submit()
+
+	job_card = frappe.db.get_value(
+		"Job Card", {"work_order": wo.name, "docstatus": ["<", 2]}, "name", order_by="creation asc"
+	)
+	if not job_card:
+		jc = frappe.new_doc("Job Card")
+		jc.work_order = wo.name
+		jc.operation = operation
+		jc.workstation = workstation
+		jc.company = company
+		jc.production_item = item_code
+		jc.for_quantity = qty
+		jc.flags.ignore_permissions = True
+		jc.insert(ignore_permissions=True)
+		job_card = jc.name
+
+	return {"work_order": wo.name, "job_card": job_card}

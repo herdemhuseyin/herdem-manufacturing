@@ -28,6 +28,8 @@ def get_columns():
 		{"fieldname": "planned_mins", "label": _("Planlanan (dk)"), "fieldtype": "Float", "width": 120},
 		{"fieldname": "run_mins", "label": _("Çalışma (dk)"), "fieldtype": "Float", "width": 110},
 		{"fieldname": "over_mins", "label": _("Fazla Mesai (dk)"), "fieldtype": "Float", "width": 130},
+		{"fieldname": "suspicious_logs", "label": _("Şüpheli Kayıt"), "fieldtype": "Int", "width": 110},
+		{"fieldname": "clipped_mins", "label": _("Kırpılan (dk)"), "fieldtype": "Float", "width": 110},
 		{"fieldname": "downtime_mins", "label": _("Durma (dk)"), "fieldtype": "Float", "width": 110},
 		{"fieldname": "std_mins", "label": _("Standart (dk)"), "fieldtype": "Float", "width": 110},
 		{"fieldname": "produced_qty", "label": _("Üretilen"), "fieldtype": "Float", "width": 90},

@@ -25,6 +25,14 @@ frappe.query_reports["İş Merkezi Verimlilik"] = {
 			precision: 1,
 		},
 		{
+			fieldname: "max_log_hours",
+			label: __("Azami Kayıt Süresi (saat)"),
+			fieldtype: "Float",
+			default: 24,
+			precision: 1,
+			description: __("Unutulan uzun kayıtlar bu süreye kırpılır; 0 = sınırsız"),
+		},
+		{
 			fieldname: "workstation",
 			label: __("İş Merkezi"),
 			fieldtype: "Link",

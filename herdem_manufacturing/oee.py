@@ -27,6 +27,9 @@ from frappe.utils import add_days, add_months, cint, flt, getdate, nowdate
 # hesaplanmaz; "standart / sıfıra yakın süre" absürt değerler verir.
 MIN_RUN_MINS = 1.0
 DEFAULT_DAILY_HOURS = 8.0
+# Tek bir zaman kaydı için azami süre (saat). "Unutulan" kayıtlar günler
+# sürebildiği için varsayılan 24 saat ile sınırlanır.
+DEFAULT_MAX_LOG_HOURS = 24.0
 WEEKDAYS = (0, 1, 2, 3, 4)  # Pazartesi - Cuma
 
 
@@ -60,12 +63,21 @@ def normalize_filters(filters):
 	to_dt = getdate(filters.get("to_date") or nowdate())
 	if from_dt > to_dt:
 		from_dt, to_dt = to_dt, from_dt
+
+	# Azami kayıt süresi: operatör kapatmayı unutunca tek bir zaman kaydı günler
+	# sürebiliyor (ve "çalışma" süresini şişiriyor). Tek bir kayıt en fazla
+	# max_log_hours saat sayılır; 0 girilirse sınır uygulanmaz.
+	raw_max = filters.get("max_log_hours")
+	max_log_hours = DEFAULT_MAX_LOG_HOURS if raw_max in (None, "") else flt(raw_max)
+
 	return {
 		"from_date": str(from_dt),
 		"to_date": str(to_dt),
 		"from_dt": from_dt,
 		"to_dt": to_dt,
 		"daily_hours": flt(filters.get("daily_hours")) or DEFAULT_DAILY_HOURS,
+		"max_log_hours": max_log_hours,
+		"max_log_mins": (max_log_hours * 60.0) if max_log_hours > 0 else 10**9,
 		"workstation": filters.get("workstation") or None,
 		"operation": filters.get("operation") or None,
 		"include_open": 1 if cint(filters.get("include_open")) else 0,
@@ -127,6 +139,8 @@ def _new_bucket(key, key_field):
 		"std_mins": 0.0,
 		"produced_qty": 0.0,
 		"loss_qty": 0.0,
+		"suspicious_logs": 0,
+		"clipped_mins": 0.0,
 		"top_reason": None,
 	}
 
@@ -137,25 +151,31 @@ def _new_bucket(key, key_field):
 
 
 def _run_rows(params, group_expr, key_alias):
+	# Tek bir zaman kaydı %(max_log_mins)s dakikada kırpılır; kırpılan kısım
+	# "şüpheli" olarak sayılır (operatör kapatmayı unutmuş demektir).
 	return frappe.db.sql(
 		f"""
-		SELECT {group_expr} AS {key_alias},
-			SUM(
+		SELECT g.grp AS {key_alias},
+			SUM(LEAST(g.dur, %(max_log_mins)s)) AS run_mins,
+			SUM(CASE WHEN g.dur > %(max_log_mins)s THEN 1 ELSE 0 END) AS suspicious_logs,
+			SUM(GREATEST(g.dur - %(max_log_mins)s, 0)) AS clipped_mins
+		FROM (
+			SELECT {group_expr} AS grp,
 				CASE
 					WHEN tl.to_time IS NOT NULL THEN
 						IFNULL(NULLIF(tl.time_in_mins, 0), TIMESTAMPDIFF(MINUTE, tl.from_time, tl.to_time))
 					WHEN %(include_open)s THEN TIMESTAMPDIFF(MINUTE, tl.from_time, NOW())
 					ELSE 0
-				END
-			) AS run_mins
-		FROM `tabJob Card Time Log` tl
-		JOIN `tabJob Card` jc ON jc.name = tl.parent
-		WHERE jc.docstatus < 2
-			AND IFNULL(jc.workstation, '') <> ''
-			AND jc.posting_date >= %(from_date)s AND jc.posting_date <= %(to_date)s
-			AND (%(workstation)s IS NULL OR jc.workstation = %(workstation)s)
-			AND (%(operation)s IS NULL OR jc.operation = %(operation)s)
-		GROUP BY {group_expr}
+				END AS dur
+			FROM `tabJob Card Time Log` tl
+			JOIN `tabJob Card` jc ON jc.name = tl.parent
+			WHERE jc.docstatus < 2
+				AND IFNULL(jc.workstation, '') <> ''
+				AND jc.posting_date >= %(from_date)s AND jc.posting_date <= %(to_date)s
+				AND (%(workstation)s IS NULL OR jc.workstation = %(workstation)s)
+				AND (%(operation)s IS NULL OR jc.operation = %(operation)s)
+		) g
+		GROUP BY g.grp
 		""",
 		params,
 		as_dict=True,
@@ -252,7 +272,10 @@ def workstation_rows(filters):
 		return data.setdefault(workstation, _new_bucket(workstation, "workstation"))
 
 	for r in _run_rows(params, "jc.workstation", "workstation"):
-		bucket(r.workstation)["run_mins"] = flt(r.run_mins)
+		row = bucket(r.workstation)
+		row["run_mins"] = flt(r.run_mins)
+		row["suspicious_logs"] = cint(r.suspicious_logs)
+		row["clipped_mins"] = flt(r.clipped_mins)
 
 	for r in _job_card_rows(params, "jc.workstation", "workstation"):
 		row = bucket(r.workstation)
@@ -289,9 +312,10 @@ def total_row(rows, filters):
 	per_workstation = planned_minutes(params["from_dt"], params["to_dt"], params["daily_hours"])
 	total = _new_bucket(_("TOPLAM"), "workstation")
 	for row in rows:
-		for field in ("run_mins", "downtime_mins", "std_mins", "produced_qty", "loss_qty"):
+		for field in ("run_mins", "downtime_mins", "std_mins", "produced_qty", "loss_qty", "clipped_mins"):
 			total[field] += flt(row.get(field))
-	for field in ("run_mins", "downtime_mins", "std_mins", "produced_qty", "loss_qty"):
+		total["suspicious_logs"] += cint(row.get("suspicious_logs"))
+	for field in ("run_mins", "downtime_mins", "std_mins", "produced_qty", "loss_qty", "clipped_mins"):
 		total[field] = round(total[field], 1)
 	total["top_reason"] = None
 	apply_ratios(total, per_workstation * len(rows))
@@ -381,14 +405,20 @@ def daily_rows(filters):
 
 	data = {}
 	active = {}
+	max_log_mins = params["max_log_mins"]
 	for lg in logs:
-		run = flt(lg.run_min)
+		raw = flt(lg.run_min)
+		# Kırpılmış çalışma süresi OEE'ye girer; dağıtım payı ham süreye göre.
+		run = min(raw, max_log_mins)
 		denom = total_run.get(lg.job_card) or 0
-		share = (run / denom) if denom else 0
+		share = (raw / denom) if denom else 0
 		day = str(lg.day)
 
 		row = data.setdefault(day, _new_bucket(day, "date"))
 		row["run_mins"] += run
+		if raw > max_log_mins:
+			row["suspicious_logs"] += 1
+			row["clipped_mins"] += raw - max_log_mins
 		row["produced_qty"] += flt(lg.jc_produced) * share
 		row["std_mins"] += flt(lg.std_per_unit) * flt(lg.jc_produced) * share
 		row["loss_qty"] += flt(lg.jc_loss) * share

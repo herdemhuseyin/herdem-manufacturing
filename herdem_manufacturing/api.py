@@ -294,6 +294,45 @@ def get_downtime_hours_this_year(filters=None):
 
 
 # ---------------------------------------------------------------------------
+# Verimlilik (OEE) Number Cards: "Bu Ay ..." göstergeleri.
+# Hesaplama herdem_manufacturing/oee.py ile yapılır (Pazartesi-Cuma x 8 saat).
+# ---------------------------------------------------------------------------
+
+
+def _oee_card(field, period="month"):
+	from frappe.utils import flt, get_first_day, getdate
+
+	from herdem_manufacturing import oee
+
+	if not oee.is_enabled():
+		return "-"
+
+	today = getdate()
+	start = get_first_day(today) if period == "month" else getdate(f"{today.year}-01-01")
+	row = oee.summary({"from_date": str(start), "to_date": str(today)})
+
+	value = row.get(field)
+	if value is None:
+		return "-"
+	return f"{frappe.format(flt(value, 1), {'fieldtype': 'Float', 'precision': 1})}%"
+
+
+@frappe.whitelist()
+def get_oee_this_month(filters=None):
+	return _oee_card("oee")
+
+
+@frappe.whitelist()
+def get_availability_this_month(filters=None):
+	return _oee_card("availability")
+
+
+@frappe.whitelist()
+def get_performance_this_month(filters=None):
+	return _oee_card("performance")
+
+
+# ---------------------------------------------------------------------------
 # Ad-hoc / off-plan work: "Fason İşlem" (parts brought from outside) and
 # "Acil İşlem" (internal emergency jobs).
 #

@@ -14,6 +14,13 @@ from frappe.utils import cint
 
 DOWNTIME_SITE = "erbend.herdem.com"
 REPORT_NAME = "Durma Analizi"
+# İş merkezi verimliliği (OEE): aynı veri üzerine kurulu olduğu için Durma
+# Analizi ile birlikte yalnızca erbend'de etkinleştirilir.
+OEE_REPORT_NAME = "İş Merkezi Verimlilik"
+TREND_REPORT_NAME = "Verimlilik Trendi"
+COMPONENTS_REPORT_NAME = "Verimlilik Bileşenleri"
+OEE_DASHBOARD_NAME = "Verimlilik Analizi"
+OEE_WORKSPACE_LABEL = "Verimlilik Analizi"
 DASHBOARD_NAME = "Üretim Durma Analizi"
 WORKSPACE_LABEL = "Durma Analizi"
 # Live downtime board: a Desk page + a full-screen web page (see api.get_active_downtimes).
@@ -163,9 +170,14 @@ DASHBOARD_CHARTS = [
 ]
 
 DOWNTIME_REPORTS = [
-	{"report_name": "Durma İş Merkezi Özeti"},
-	{"report_name": "Durma Neden Özeti"},
+	{"report_name": "Durma İş Merkezi Özeti", "ref_doctype": "Downtime Entry"},
+	{"report_name": "Durma Neden Özeti", "ref_doctype": "Downtime Entry"},
+	{"report_name": OEE_REPORT_NAME, "ref_doctype": "Job Card"},
+	{"report_name": TREND_REPORT_NAME, "ref_doctype": "Job Card"},
+	{"report_name": COMPONENTS_REPORT_NAME, "ref_doctype": "Job Card"},
 ]
+# after_migrate'de erbend dışındaki sitelerde pasifleştirilecek raporlar
+MANAGED_REPORTS = [REPORT_NAME] + [spec["report_name"] for spec in DOWNTIME_REPORTS]
 
 REPORT_ROLES = ("System Manager", "Manufacturing Manager", "Manufacturing User")
 
@@ -199,12 +211,77 @@ NUMBER_CARDS = [
 	},
 ]
 
+# ---------------------------------------------------------------------------
+# Verimlilik (OEE) panosu: ayrı bir "Verimlilik Analizi" dashboard'u.
+# Grafikler ilgili script report'ların döndürdüğü grafikleri kullanır.
+# ---------------------------------------------------------------------------
+OEE_CHARTS = [
+	{
+		"chart_name": "İş Merkezi OEE",
+		"chart_type": "Report",
+		"report_name": OEE_REPORT_NAME,
+		"use_report_chart": 1,
+		"type": "Bar",
+		"is_public": 1,
+		"filters_json": "{}",
+		"color": "#8b5cf6",
+	},
+	{
+		"chart_name": "Günlük OEE Trendi",
+		"chart_type": "Report",
+		"report_name": TREND_REPORT_NAME,
+		"use_report_chart": 1,
+		"type": "Line",
+		"is_public": 1,
+		"filters_json": "{}",
+		"color": "#2490ef",
+	},
+	{
+		"chart_name": "Verimlilik Bileşenleri",
+		"chart_type": "Report",
+		"report_name": COMPONENTS_REPORT_NAME,
+		"use_report_chart": 1,
+		"type": "Bar",
+		"is_public": 1,
+		"filters_json": "{}",
+		"color": "#29cd42",
+	},
+]
+
+OEE_NUMBER_CARDS = [
+	{
+		"label": "Bu Ay Ortalama OEE",
+		"type": "Custom",
+		"document_type": "Job Card",
+		"method": "herdem_manufacturing.api.get_oee_this_month",
+		"is_public": 1,
+		"color": "#8b5cf6",
+	},
+	{
+		"label": "Bu Ay Kullanılabilirlik",
+		"type": "Custom",
+		"document_type": "Job Card",
+		"method": "herdem_manufacturing.api.get_availability_this_month",
+		"is_public": 1,
+		"color": "#2490ef",
+	},
+	{
+		"label": "Bu Ay Performans",
+		"type": "Custom",
+		"document_type": "Job Card",
+		"method": "herdem_manufacturing.api.get_performance_this_month",
+		"is_public": 1,
+		"color": "#29cd42",
+	},
+]
+
 
 def after_migrate():
 	if frappe.local.site == DOWNTIME_SITE:
 		ensure_downtime_custom_fields()
 		ensure_downtime_reports()
 		ensure_downtime_dashboard()
+		ensure_oee_dashboard()
 		ensure_link_field_results_limit()
 		ensure_adhoc_job_setup()
 		_set_report_disabled(False)
@@ -220,7 +297,7 @@ def ensure_downtime_reports():
 		report.update(
 			{
 				"report_name": spec["report_name"],
-				"ref_doctype": "Downtime Entry",
+				"ref_doctype": spec.get("ref_doctype", "Downtime Entry"),
 				"report_type": "Script Report",
 				"is_standard": "Yes",
 				"module": "Herdem Manufacturing",
@@ -452,6 +529,7 @@ def _workspace_shortcut_specs(dashboard_name):
 			"color": "Green",
 		},
 		{"type": "Report", "link_to": REPORT_NAME, "label": "Durma Analizi Raporu", "color": "Orange"},
+		{"type": "Report", "link_to": OEE_REPORT_NAME, "label": "İş Merkezi Verimlilik", "color": "Purple"},
 	]
 
 
@@ -545,10 +623,85 @@ def _sync_workspace(ws_name, specs):
 		ws.save(ignore_permissions=True)
 
 
+# ---------------------------------------------------------------------------
+# Verimlilik (OEE) panosu + workspace
+# ---------------------------------------------------------------------------
+
+
+def ensure_oee_dashboard():
+	chart_names = []
+	for spec in OEE_CHARTS:
+		name = _ensure_doc("Dashboard Chart", "chart_name", spec["chart_name"], spec)
+		_sync_report_chart_filters(name, spec)
+		chart_names.append((name, "Full" if "Trendi" in spec["chart_name"] else "Half"))
+
+	card_names = []
+	for spec in OEE_NUMBER_CARDS:
+		card_names.append(_ensure_doc("Number Card", "label", spec["label"], spec))
+
+	dashboard = {
+		"dashboard_name": OEE_DASHBOARD_NAME,
+		"is_default": 0,
+		"charts": [{"chart": n, "width": w} for n, w in chart_names],
+		"cards": [{"card": c} for c in card_names],
+	}
+	dash_name = _ensure_doc("Dashboard", "dashboard_name", OEE_DASHBOARD_NAME, dashboard)
+
+	cleanup_stale_chart_filters()
+	_ensure_oee_workspace(dash_name)
+
+
+def _oee_workspace_shortcut_specs(dashboard_name):
+	return [
+		{"type": "Dashboard", "link_to": dashboard_name, "label": "Verimlilik Panosu", "color": "Purple"},
+		{"type": "Report", "link_to": OEE_REPORT_NAME, "label": "İş Merkezi Verimlilik", "color": "Blue"},
+		{"type": "Report", "link_to": TREND_REPORT_NAME, "label": "Günlük Verimlilik Trendi", "color": "Green"},
+		{"type": "Report", "link_to": COMPONENTS_REPORT_NAME, "label": "Verimlilik Bileşenleri", "color": "Orange"},
+	]
+
+
+def _ensure_oee_workspace(dashboard_name):
+	specs = _oee_workspace_shortcut_specs(dashboard_name)
+
+	existing = frappe.db.get_value("Workspace", {"label": OEE_WORKSPACE_LABEL})
+	if existing:
+		_sync_workspace(existing, specs)
+		return
+
+	content = [
+		{
+			"id": "herdem_oee_hdr",
+			"type": "header",
+			"data": {"text": '<span class="h4"><b>Verimlilik Analizi</b></span>', "col": 12},
+		}
+	]
+	for spec in specs:
+		content.append(
+			{
+				"id": _shortcut_block_id(spec["label"]),
+				"type": "shortcut",
+				"data": {"shortcut_name": spec["label"], "col": 6},
+			}
+		)
+
+	ws = frappe.new_doc("Workspace")
+	ws.label = OEE_WORKSPACE_LABEL
+	ws.title = OEE_WORKSPACE_LABEL
+	ws.module = "Herdem Manufacturing"
+	ws.public = 1
+	ws.icon = "chart"
+	ws.sequence_id = 9.5
+	ws.content = json.dumps(content)
+	for spec in specs:
+		ws.append("shortcuts", spec)
+	ws.insert(ignore_permissions=True)
+
+
 def _set_report_disabled(disabled):
-	if frappe.db.exists("Report", REPORT_NAME):
-		frappe.db.set_value("Report", REPORT_NAME, "disabled", 1 if disabled else 0)
-		frappe.clear_cache()
+	for report_name in MANAGED_REPORTS:
+		if frappe.db.exists("Report", report_name):
+			frappe.db.set_value("Report", report_name, "disabled", 1 if disabled else 0)
+	frappe.clear_cache()
 
 
 def _ensure_doc(doctype, name_field, name_value, values):

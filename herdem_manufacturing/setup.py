@@ -20,9 +20,16 @@ OEE_REPORT_NAME = "İş Merkezi Verimlilik"
 TREND_REPORT_NAME = "Verimlilik Trendi"
 COMPONENTS_REPORT_NAME = "Verimlilik Bileşenleri"
 OEE_DASHBOARD_NAME = "Verimlilik Analizi"
+# Standalone efficiency workspace, later merged into the combined
+# "Durma-Verimlilik" workspace. Kept only so existing sites can clean it up.
 OEE_WORKSPACE_LABEL = "Verimlilik Analizi"
 DASHBOARD_NAME = "Üretim Durma Analizi"
-WORKSPACE_LABEL = "Durma Analizi"
+# Combined downtime + efficiency workspace (was "Durma Analizi").
+WORKSPACE_LABEL = "Durma-Verimlilik"
+LEGACY_WORKSPACE_LABEL = "Durma Analizi"
+# Content block id of the horizontal rule separating the downtime and
+# efficiency sections of the combined workspace.
+SEPARATOR_BLOCK_ID = "herdem_downtime_separator"
 # Live downtime board: a Desk page + a full-screen web page (see api.get_active_downtimes).
 DESK_PAGE_NAME = "durma-panosu"
 WEB_PAGE_ROUTE = "/downtime-dashboard"
@@ -280,8 +287,8 @@ def after_migrate():
 	if frappe.local.site == DOWNTIME_SITE:
 		ensure_downtime_custom_fields()
 		ensure_downtime_reports()
-		ensure_downtime_dashboard()
 		ensure_oee_dashboard()
+		ensure_downtime_dashboard()
 		ensure_link_field_results_limit()
 		ensure_adhoc_job_setup()
 		_set_report_disabled(False)
@@ -516,8 +523,8 @@ def cleanup_stale_chart_filters():
 			)
 
 
-def _workspace_shortcut_specs(dashboard_name):
-	"""Shortcuts shown on the Durma Analizi workspace (order = display order)."""
+def _downtime_shortcut_specs(dashboard_name):
+	"""Downtime shortcuts on the combined workspace (order = display order)."""
 	return [
 		{"type": "Dashboard", "link_to": dashboard_name, "label": "Durma Panosu", "color": "Blue"},
 		{"type": "Page", "link_to": DESK_PAGE_NAME, "label": "Canlı Durma Panosu", "color": "Red"},
@@ -529,37 +536,115 @@ def _workspace_shortcut_specs(dashboard_name):
 			"color": "Green",
 		},
 		{"type": "Report", "link_to": REPORT_NAME, "label": "Durma Analizi Raporu", "color": "Orange"},
-		{"type": "Report", "link_to": OEE_REPORT_NAME, "label": "İş Merkezi Verimlilik", "color": "Purple"},
 	]
+
+
+def _efficiency_shortcut_specs(dashboard_name):
+	"""Efficiency (OEE) shortcuts, merged in from the old Verimlilik workspace."""
+	return [
+		{"type": "Dashboard", "link_to": dashboard_name, "label": "Verimlilik Panosu", "color": "Purple"},
+		{"type": "Report", "link_to": OEE_REPORT_NAME, "label": "İş Merkezi Verimlilik", "color": "Blue"},
+		{"type": "Report", "link_to": TREND_REPORT_NAME, "label": "Günlük Verimlilik Trendi", "color": "Green"},
+		{"type": "Report", "link_to": COMPONENTS_REPORT_NAME, "label": "Verimlilik Bileşenleri", "color": "Orange"},
+	]
+
+
+def _workspace_sections(dashboard_name):
+	"""The combined workspace, grouped into sections.
+
+	The downtime shortcuts come first, then a horizontal rule and finally the
+	efficiency (OEE) shortcuts.
+	"""
+	return [
+		{"kind": "shortcuts", "specs": _downtime_shortcut_specs(dashboard_name)},
+		{"kind": "separator"},
+		{"kind": "shortcuts", "specs": _efficiency_shortcut_specs(OEE_DASHBOARD_NAME)},
+	]
+
+
+def _workspace_shortcut_specs(dashboard_name):
+	"""Flat shortcut list for the combined workspace (deduplicated by label)."""
+	specs = []
+	seen = set()
+	for section in _workspace_sections(dashboard_name):
+		for spec in section.get("specs", []):
+			if spec["label"] in seen:
+				continue
+			seen.add(spec["label"])
+			specs.append(spec)
+	return specs
 
 
 def _shortcut_block_id(label):
 	return "herdem_downtime_" + frappe.scrub(label).replace("_", "-")
 
 
+def _header_block():
+	return {
+		"id": "herdem_downtime_hdr",
+		"type": "header",
+		"data": {"text": f'<span class="h4"><b>{WORKSPACE_LABEL}</b></span>', "col": 12},
+	}
+
+
+def _separator_block():
+	"""A horizontal rule between the downtime and efficiency sections."""
+	return {"id": SEPARATOR_BLOCK_ID, "type": "paragraph", "data": {"text": "<hr>", "col": 12}}
+
+
+def _shortcut_block(label):
+	return {
+		"id": _shortcut_block_id(label),
+		"type": "shortcut",
+		"data": {"shortcut_name": label, "col": 6},
+	}
+
+
+def _compose_workspace_content(sections, extra_blocks=None):
+	content = [_header_block()]
+	for section in sections:
+		if section["kind"] == "separator":
+			content.append(_separator_block())
+			continue
+		content.extend(_shortcut_block(spec["label"]) for spec in section["specs"])
+	content.extend(extra_blocks or [])
+	return content
+
+
+def _merge_legacy_workspaces():
+	"""Fold the old standalone Verimlilik workspace into the combined one.
+
+	The efficiency shortcuts now live on "Durma-Verimlilik", so the old
+	"Verimlilik Analizi" workspace is removed (its Dashboard and reports are
+	untouched) and the downtime workspace is renamed.
+	"""
+	oee_ws = frappe.db.get_value("Workspace", {"label": OEE_WORKSPACE_LABEL})
+	if oee_ws:
+		frappe.delete_doc("Workspace", oee_ws, force=True, ignore_permissions=True)
+
+	legacy = frappe.db.get_value("Workspace", {"label": LEGACY_WORKSPACE_LABEL})
+	if legacy and not frappe.db.exists("Workspace", WORKSPACE_LABEL):
+		frappe.rename_doc("Workspace", legacy, WORKSPACE_LABEL, force=True)
+		# Workspace is auto-named from `label`; keep label/title in sync with the
+		# new name (rename_doc updates the name but not the field itself).
+		frappe.db.set_value(
+			"Workspace",
+			WORKSPACE_LABEL,
+			{"label": WORKSPACE_LABEL, "title": WORKSPACE_LABEL},
+		)
+	frappe.clear_cache()
+
+
 def _ensure_workspace(dashboard_name):
+	_merge_legacy_workspaces()
+
+	sections = _workspace_sections(dashboard_name)
 	specs = _workspace_shortcut_specs(dashboard_name)
 
 	existing = frappe.db.get_value("Workspace", {"label": WORKSPACE_LABEL})
 	if existing:
-		_sync_workspace(existing, specs)
+		_sync_workspace(existing, specs, sections)
 		return
-
-	content = [
-		{
-			"id": "herdem_downtime_hdr",
-			"type": "header",
-			"data": {"text": '<span class="h4"><b>Durma Analizi</b></span>', "col": 12},
-		}
-	]
-	for spec in specs:
-		content.append(
-			{
-				"id": _shortcut_block_id(spec["label"]),
-				"type": "shortcut",
-				"data": {"shortcut_name": spec["label"], "col": 6},
-			}
-		)
 
 	ws = frappe.new_doc("Workspace")
 	ws.label = WORKSPACE_LABEL
@@ -568,18 +653,18 @@ def _ensure_workspace(dashboard_name):
 	ws.public = 1
 	ws.icon = "file"
 	ws.sequence_id = 9.0
-	ws.content = json.dumps(content)
+	ws.content = json.dumps(_compose_workspace_content(sections))
 	for spec in specs:
 		ws.append("shortcuts", spec)
 	ws.insert(ignore_permissions=True)
 
 
-def _sync_workspace(ws_name, specs):
-	"""Keep an existing workspace's shortcuts and content up to date.
+def _sync_workspace(ws_name, specs, sections):
+	"""Keep the combined workspace's shortcuts and content up to date.
 
-	Workspaces are user-facing and can be edited, so this only adds what is
-	missing and re-points known shortcuts (e.g. after a report rename); it never
-	removes anything the user added.
+	Shortcut rows are added/updated by label. The content is recomposed so the
+	blocks follow the section order (downtime, rule, efficiency) while any block
+	the user added (e.g. a card) is preserved.
 	"""
 	ws = frappe.get_doc("Workspace", ws_name)
 	changed = False
@@ -600,31 +685,33 @@ def _sync_workspace(ws_name, specs):
 	content = frappe.parse_json(ws.content) if ws.content else []
 	if not isinstance(content, list):
 		content = []
-	present = {
-		block.get("data", {}).get("shortcut_name")
-		for block in content
-		if isinstance(block, dict) and block.get("type") == "shortcut"
-	}
-	for spec in specs:
-		if spec["label"] in present:
+
+	managed_labels = {spec["label"] for spec in specs}
+	extra_blocks = []
+	for block in content:
+		if not isinstance(block, dict):
+			extra_blocks.append(block)
 			continue
-		content.append(
-			{
-				"id": _shortcut_block_id(spec["label"]),
-				"type": "shortcut",
-				"data": {"shortcut_name": spec["label"], "col": 6},
-			}
+		is_managed_shortcut = (
+			block.get("type") == "shortcut"
+			and block.get("data", {}).get("shortcut_name") in managed_labels
 		)
+		if block.get("id") in ("herdem_downtime_hdr", SEPARATOR_BLOCK_ID) or is_managed_shortcut:
+			continue
+		extra_blocks.append(block)
+
+	new_content = _compose_workspace_content(sections, extra_blocks)
+	if json.dumps(new_content, sort_keys=True) != json.dumps(content, sort_keys=True):
+		ws.content = json.dumps(new_content)
 		changed = True
 
 	if changed:
-		ws.content = json.dumps(content)
 		ws.flags.ignore_permissions = True
 		ws.save(ignore_permissions=True)
 
 
 # ---------------------------------------------------------------------------
-# Verimlilik (OEE) panosu + workspace
+# Verimlilik (OEE) panosu
 # ---------------------------------------------------------------------------
 
 
@@ -645,56 +732,12 @@ def ensure_oee_dashboard():
 		"charts": [{"chart": n, "width": w} for n, w in chart_names],
 		"cards": [{"card": c} for c in card_names],
 	}
-	dash_name = _ensure_doc("Dashboard", "dashboard_name", OEE_DASHBOARD_NAME, dashboard)
+	_ensure_doc("Dashboard", "dashboard_name", OEE_DASHBOARD_NAME, dashboard)
 
 	cleanup_stale_chart_filters()
-	_ensure_oee_workspace(dash_name)
-
-
-def _oee_workspace_shortcut_specs(dashboard_name):
-	return [
-		{"type": "Dashboard", "link_to": dashboard_name, "label": "Verimlilik Panosu", "color": "Purple"},
-		{"type": "Report", "link_to": OEE_REPORT_NAME, "label": "İş Merkezi Verimlilik", "color": "Blue"},
-		{"type": "Report", "link_to": TREND_REPORT_NAME, "label": "Günlük Verimlilik Trendi", "color": "Green"},
-		{"type": "Report", "link_to": COMPONENTS_REPORT_NAME, "label": "Verimlilik Bileşenleri", "color": "Orange"},
-	]
-
-
-def _ensure_oee_workspace(dashboard_name):
-	specs = _oee_workspace_shortcut_specs(dashboard_name)
-
-	existing = frappe.db.get_value("Workspace", {"label": OEE_WORKSPACE_LABEL})
-	if existing:
-		_sync_workspace(existing, specs)
-		return
-
-	content = [
-		{
-			"id": "herdem_oee_hdr",
-			"type": "header",
-			"data": {"text": '<span class="h4"><b>Verimlilik Analizi</b></span>', "col": 12},
-		}
-	]
-	for spec in specs:
-		content.append(
-			{
-				"id": _shortcut_block_id(spec["label"]),
-				"type": "shortcut",
-				"data": {"shortcut_name": spec["label"], "col": 6},
-			}
-		)
-
-	ws = frappe.new_doc("Workspace")
-	ws.label = OEE_WORKSPACE_LABEL
-	ws.title = OEE_WORKSPACE_LABEL
-	ws.module = "Herdem Manufacturing"
-	ws.public = 1
-	ws.icon = "chart"
-	ws.sequence_id = 9.5
-	ws.content = json.dumps(content)
-	for spec in specs:
-		ws.append("shortcuts", spec)
-	ws.insert(ignore_permissions=True)
+	# The efficiency workspace was merged into "Durma-Verimlilik" (see
+	# _merge_legacy_workspaces). The dashboard above stays reachable through the
+	# "Verimlilik Panosu" shortcut on that workspace.
 
 
 def _set_report_disabled(disabled):

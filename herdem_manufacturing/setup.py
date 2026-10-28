@@ -330,6 +330,13 @@ DASHBOARD_CHARTS = [
 # Yeni kod sözlüğünün (D20–D22) sahada doğru kullanılıp kullanılmadığını izler;
 # pasif kod kullanımı ve açıklamasız kayıt varsa e-posta bunu gösterir.
 WEEKLY_CODE_REPORT = "Haftalık Duruş Kodu Dağılımı"
+# Haftalık özetin alıcıları. İlk sıradaki üretim onay makamıdır.
+WEEKLY_CODE_DIGEST_RECIPIENTS = [
+	"furkanyildiz@erbend.com",
+	"herdem@herdem.com",
+	"mustafa@erbend.com",
+]
+
 WEEKLY_CODE_DIGEST = {
 	"description": (
 		"<p><b>Nasıl okunur?</b> Satırlar hafta &times; duruş kodu kırılımındadır. "
@@ -344,10 +351,11 @@ WEEKLY_CODE_DIGEST = {
 		"<p>Bu sütun tamamen boşsa veri kalitesi normaldir. Raporun tamamı için "
 		"aşağıdaki bağlantıyı kullanın.</p>"
 	),
-	# Not: Auto Email Report alıcıları boşluk/yeni satır ile ayrılır; virgül
-	# ayırıcıyı temizlemez (çekirdekteki replace() sonucu atanmıyor) ve
-	# doğrulama hatası verir.
-	"email_to": "uretim@erbend.com\nherdem@herdem.com",
+	# Alıcılar: üretim onay makamı (Furkan Yıldız), ERP/veri sahibi (Hüseyin
+	# Erdem) ve üretim yönetimi (Mustafa Bilir). Auto Email Report alıcıları
+	# boşluk/yeni satır ile ayrılır; virgül ayırıcıyı temizlemez (çekirdekteki
+	# replace() sonucu atanmıyor) ve doğrulama hatası verir.
+	"email_to": "\n".join(WEEKLY_CODE_DIGEST_RECIPIENTS),
 	"day_of_week": "Monday",
 }
 
@@ -495,11 +503,12 @@ def ensure_downtime_reports():
 
 
 def ensure_weekly_code_digest():
-	"""Haftalık duruş kodu dağılımı e-postasını kurar (idempotent).
+	"""Haftalık duruş kodu dağılımı e-postasını kurar/günceller (idempotent).
 
 	Pazartesi sabahı son 7 günün kod dağılımı ve veri kalitesi özeti gider.
-	Alıcı listesi Auto Email Report kaydından düzenlenebilir; burada yalnızca
-	ilk kurulumda yazılır, sonraki migrate çalışmalarında dokunulmaz.
+	Alıcı listesi bir kurum politikasıdır: burada tanımlı liste ile kayıttaki
+	liste farklıysa senkronlanır. Böylece onay makamı değiştiğinde tek yerden
+	(WEEKLY_CODE_DIGEST_RECIPIENTS) güncellemek yeterli olur.
 	"""
 	if not frappe.db.exists("Report", WEEKLY_CODE_REPORT):
 		return
@@ -508,6 +517,10 @@ def ensure_weekly_code_digest():
 		"Auto Email Report", {"report": WEEKLY_CODE_REPORT}, "name"
 	)
 	if existing:
+		doc = frappe.get_doc("Auto Email Report", existing)
+		if (doc.email_to or "").split() != WEEKLY_CODE_DIGEST_RECIPIENTS:
+			doc.email_to = WEEKLY_CODE_DIGEST["email_to"]
+			doc.save(ignore_permissions=True)
 		return
 
 	doc = frappe.new_doc("Auto Email Report")

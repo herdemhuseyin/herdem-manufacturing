@@ -283,6 +283,7 @@ function herdem_patch_workstation_dashboard() {
 		return frappe.db
 			.get_list("Durma Kodu", {
 				fields: ["name"],
+				filters: { custom_aktif: 1 },
 				limit: 0,
 				order_by: "name asc",
 			})
@@ -307,6 +308,10 @@ function herdem_patch_workstation_dashboard() {
 						label: "Explanation",
 						fieldname: "explanation",
 						fieldtype: "Data",
+						reqd: 1,
+						description: __(
+							"Kısa ve somut yazın: ne oldu, ne bekleniyordu? (ör. 'kalıp değişimi', 'malzeme gelmedi')"
+						),
 					},
 					{
 						fieldtype: "Datetime",
@@ -319,6 +324,12 @@ function herdem_patch_workstation_dashboard() {
 				frappe.prompt(fields, (data) => {
 					if (data.reason === "") {
 						frappe.throw(__("Select a reason"));
+					} else if ((data.explanation || "").trim().length < 3) {
+						frappe.throw(
+							__(
+								"Açıklama zorunlu: duruşun nedenini birkaç kelimeyle yazın."
+							)
+						);
 					} else {
 						this.frm.call({
 							method: "pause_job",

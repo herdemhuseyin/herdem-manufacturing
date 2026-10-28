@@ -212,7 +212,47 @@ DURMA_KODU_FLAGS = [
 		"columns": 2,
 		"description": "Bu kodla açılan duruş, vardiya bitişinde otomatik kapatılır.",
 	},
+	{
+		"fieldname": "custom_aktif",
+		"label": "Aktif",
+		"fieldtype": "Check",
+		"default": "1",
+		"insert_after": "custom_vardiya_sonu",
+		"in_list_view": 1,
+		"in_standard_filter": 1,
+		"columns": 1,
+		"description": "Pasif kodlar operatörün duruş nedeni listesinde görünmez; geçmiş kayıtlar korunur.",
+	},
 ]
+
+# Yeni duruş kodları (kanıta dayalı).
+# D12 "Diğer Sebepler" kayıtları incelendiğinde operatörlerin yazdığı
+# açıklamalar bu üç nedene oturuyordu; kod sözlüğünde karşılığı yoktu.
+# Bu yüzden herkes en yakın (ama yanlış) kodu seçiyordu.
+DURMA_KODU_NEW_CODES = [
+	{
+		"name": "D20:NUMUNE / DENEME ÜRETİMİ",
+		"aciklama": "Numune / deneme parçası işleme",
+		"planli": 0,
+		"vardiya_sonu": 0,
+	},
+	{
+		"name": "D21:İŞ DEĞİŞİMİ / SETUP",
+		"aciklama": "Yeni işe hazırlık, kalıp/takım bağlama, program yükleme",
+		"planli": 0,
+		"vardiya_sonu": 0,
+	},
+	{
+		"name": "D22:İBADET / CUMA MOLASI",
+		"aciklama": "Cuma ve ibadet molası (planlı)",
+		"planli": 1,
+		"vardiya_sonu": 0,
+	},
+]
+
+# İlk kurulumda pasife alınacak kodlar. Yalnızca custom_aktif alanı ilk kez
+# oluşturulduğunda uygulanır; sonrasında yönetici alanı serbestçe değiştirir.
+DEACTIVATED_DURMA_KODLARI = {"D12"}
 
 DOWNTIME_PLAN_FIELDS = [
 	{
@@ -233,7 +273,7 @@ DOWNTIME_PLAN_FIELDS = [
 ]
 
 # İlk kurulumda planlı sayılacak durma kodları (kod ön eki: D01, D14 ...)
-PLANNED_DURMA_KODLARI = {"D01", "D10", "D11", "D14"}
+PLANNED_DURMA_KODLARI = {"D01", "D10", "D11", "D14", "D22"}
 SHIFT_END_DURMA_KODLARI = {"D14"}
 
 # Varsayılan tek vardiya: 08:00-17:00, 60 dk mola -> günde 8 saat net
@@ -486,6 +526,7 @@ def ensure_shift_setup():
 	"""
 	created_planli = _ensure_custom_field(DURMA_KODU_FLAGS[0], "Durma Kodu")
 	_ensure_custom_field(DURMA_KODU_FLAGS[1], "Durma Kodu")
+	created_aktif = _ensure_custom_field(DURMA_KODU_FLAGS[2], "Durma Kodu")
 	for spec in WORKSTATION_SHIFT_FIELDS:
 		_ensure_custom_field(spec, "Workstation")
 	for spec in WORKING_HOUR_SHIFT_FIELDS:
@@ -498,6 +539,10 @@ def ensure_shift_setup():
 
 	if created_planli:
 		_seed_durma_kodu_flags()
+
+	_ensure_durma_kodu_codes()
+	if created_aktif:
+		_deactivate_initial_codes()
 
 	_seed_workstation_shifts()
 	_backfill_downtime_plan_flags()
@@ -516,6 +561,50 @@ def _seed_durma_kodu_flags():
 			},
 			update_modified=False,
 		)
+	frappe.clear_cache(doctype="Durma Kodu")
+
+
+def _ensure_durma_kodu_codes():
+	"""Eksik duruş kodlarını oluşturur (idempotent).
+
+	Kanıt: D12 "Diğer Sebepler" kayıtlarının açıklamaları numune üretimi, iş
+	değişimi/setup ve cuma molasına işaret ediyordu; sözlükte karşılığı yoktu.
+	"""
+	if not frappe.db.exists("DocType", "Durma Kodu"):
+		return
+
+	meta = frappe.get_meta("Durma Kodu")
+	has_planli = meta.has_field("custom_planli")
+	has_shift_end = meta.has_field("custom_vardiya_sonu")
+
+	for spec in DURMA_KODU_NEW_CODES:
+		if frappe.db.exists("Durma Kodu", spec["name"]):
+			continue
+		doc = frappe.new_doc("Durma Kodu")
+		doc.durma_kodu = spec["name"]
+		doc.durma_kodu_aciklama = spec["aciklama"]
+		if has_planli:
+			doc.custom_planli = spec["planli"]
+		if has_shift_end:
+			doc.custom_vardiya_sonu = spec["vardiya_sonu"]
+		doc.insert(ignore_permissions=True)
+	frappe.clear_cache(doctype="Durma Kodu")
+
+
+def _deactivate_initial_codes():
+	"""İlk kurulumda D12 gibi kolaycı kodları operatör listesinden çıkarır.
+
+	Kayıt silinmez: geçmiş duruşlar koda bağlı kalır, raporlarda görünür.
+	Yalnızca yeni duruş bildiriminde seçilemez.
+	"""
+	for name in frappe.get_all(
+		"Durma Kodu", fields=["name"], limit_page_length=0, pluck="name"
+	):
+		code = str(name).split(":")[0].strip().upper()
+		if code in DEACTIVATED_DURMA_KODLARI:
+			frappe.db.set_value(
+				"Durma Kodu", name, "custom_aktif", 0, update_modified=False
+			)
 	frappe.clear_cache(doctype="Durma Kodu")
 
 

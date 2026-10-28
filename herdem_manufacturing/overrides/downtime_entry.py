@@ -24,3 +24,15 @@ def on_validate(doc, method=None):
 		hours = 0.0
 
 	doc.custom_durma_saati = round(hours, 4)
+
+
+def on_update(doc, method=None):
+	"""Reflect an open/closed downtime on the Workstation status.
+
+	The live downtime board reads Downtime Entries, while the Workstation
+	Status screen reads Workstation.status. This keeps the two in sync even
+	when an entry is created or closed outside the normal pause/resume flow.
+	"""
+	from herdem_manufacturing.overrides.workstation import _sync_workstation_status
+
+	_sync_workstation_status(doc.get("workstation"))

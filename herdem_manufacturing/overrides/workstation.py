@@ -139,6 +139,57 @@ def get_producing_workstations():
 	)
 
 
+def _has_open_downtime(workstation):
+	if not _downtime_ready():
+		return False
+	return bool(
+		frappe.db.exists(
+			"Downtime Entry",
+			{
+				"workstation": workstation,
+				"to_time": ["is", "not set"],
+				"docstatus": ["<", 2],
+			},
+		)
+	)
+
+
+def _sync_workstation_status(workstation):
+	"""Keep Workstation.status aligned with the actual production state.
+
+	ERPNext only sets the field on ``Work In Progress`` (Production) and
+	``Completed`` (Off). A paused Job Card is ``On Hold``, so the workstation
+	stays at ``Production`` even though it is down and the live downtime board
+	lists it.
+
+	The status now means the same thing as on the live board:
+
+	* ``Production`` - a Job Card is running right now
+	* ``Off``        - there is an open Downtime Entry (a recorded stop)
+	* ``Idle``       - not producing, but no downtime record (waiting for work)
+
+	Manual states (Maintenance, Problem, Setup, ...) are left untouched.
+	"""
+	if not workstation:
+		return
+
+	current = frappe.db.get_value("Workstation", workstation, "status")
+	if current not in ("Production", "Off", "Idle"):
+		return
+
+	if workstation in get_producing_workstations():
+		target = "Production"
+	elif _has_open_downtime(workstation):
+		target = "Off"
+	elif _downtime_enabled():
+		target = "Idle"
+	else:
+		target = "Off"
+
+	if target != current:
+		frappe.db.set_value("Workstation", workstation, "status", target)
+
+
 def get_running_job_start(workstation):
 	"""Return ``(job_card, start_datetime)`` of the in-progress job on a workstation.
 
@@ -217,6 +268,9 @@ def close_open_downtime_entries(workstation=None, job_card=None, to_time=None, e
 		dt.flags.ignore_mandatory = True
 		dt.save(ignore_permissions=True)
 		closed.append(name)
+
+	if closed and workstation:
+		_sync_workstation_status(workstation)
 	return closed
 
 
@@ -310,6 +364,11 @@ def on_job_card_change(doc, method=None):
 	if docstatus in (1, 2):
 		to_time = doc.get("actual_end_date") or now_datetime()
 		close_open_downtime_entries(job_card=doc.name, to_time=to_time)
+
+	# A completed/cancelled job leaves the workstation Idle, a running one
+	# Production. Without this the core "Completed -> Off" value would remain
+	# and the Workstation Status page would show a stop that has no entry.
+	_sync_workstation_status(doc.get("workstation"))
 
 
 def _update_adhoc_work_order(job_card):
@@ -410,6 +469,57 @@ def reconcile_producing_downtime_entries(dry_run=True):
 	return {"dry_run": dry_run, "closed": closed, "skipped": skipped, "log": log}
 
 
+def reconcile_workstation_status(dry_run=True):
+	"""Repair workstations whose ``status`` disagrees with production/downtime.
+
+	``Production`` means running, ``Off`` means an open Downtime Entry, and
+	``Idle`` means not producing without a downtime record. Only these three
+	values are considered; manually maintained states (Maintenance, Problem,
+	Setup, ...) are never overwritten.
+
+	Call with ``bench execute``::
+
+	    bench --site erbend.herdem.com execute \
+	        herdem_manufacturing.overrides.workstation.reconcile_workstation_status
+
+	Pass ``dry_run=False`` to actually write.
+	"""
+	producing = get_producing_workstations()
+	open_downtime = set()
+	if frappe.db.exists("DocType", "Downtime Entry"):
+		open_downtime = set(
+			frappe.get_all(
+				"Downtime Entry",
+				filters={"to_time": ["is", "not set"], "docstatus": ["<", 2]},
+				pluck="workstation",
+			)
+		)
+
+	changes = []
+	for row in frappe.get_all(
+		"Workstation",
+		filters={"status": ["in", ["Production", "Off", "Idle"]]},
+		fields=["name", "status"],
+	):
+		if row.name in producing:
+			target = "Production"
+		elif row.name in open_downtime:
+			target = "Off"
+		elif _downtime_enabled():
+			target = "Idle"
+		else:
+			target = "Off"
+
+		if target != row.status:
+			changes.append({"workstation": row.name, "from": row.status, "to": target})
+
+	if not dry_run:
+		for change in changes:
+			frappe.db.set_value("Workstation", change["workstation"], "status", change["to"])
+
+	return {"dry_run": dry_run, "updated": changes}
+
+
 class HerdemWorkstation(Workstation):
 	@frappe.whitelist()
 	def pause_job(self, job_card, complete_time, status, completed_qty, durma_nedeni, durma_kodu, explanation):
@@ -437,6 +547,9 @@ class HerdemWorkstation(Workstation):
 		if _downtime_enabled():
 			_create_downtime_entry(self.name, job_card, durma_kodu, explanation, docJobCard)
 
+		# The Job Card is On Hold now, so the workstation is not producing.
+		_sync_workstation_status(self.name)
+
 		return docJobCard
 
 	@frappe.whitelist()
@@ -458,5 +571,9 @@ class HerdemWorkstation(Workstation):
 
 		if _downtime_enabled():
 			_complete_downtime_entry(job_card, from_time, employee, workstation=self.name)
+
+		# Production was resumed; core normally sets this too, but keep the
+		# status in sync when the Downtime Entry had to be closed explicitly.
+		_sync_workstation_status(self.name)
 
 		return docJobCard

@@ -195,9 +195,11 @@ doc_events = {
 	"Work Order": {
 		"after_insert": "herdem_manufacturing.overrides.item_pdfs.on_work_order_after_insert",
 	},
-	# Keep custom_durma_saati (hours) in sync with downtime (minutes).
+	# Keep custom_durma_saati (hours) in sync with downtime (minutes), and keep
+	# the Workstation status aligned when downtime is opened/closed by hand.
 	"Downtime Entry": {
 		"validate": "herdem_manufacturing.overrides.downtime_entry.on_validate",
+		"on_update": "herdem_manufacturing.overrides.downtime_entry.on_update",
 	},
 	# Close stale Downtime Entries when a Job Card starts/finishes work, so a
 	# workstation that runs again (e.g. the operator started another Job Card

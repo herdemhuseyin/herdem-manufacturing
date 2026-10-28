@@ -60,9 +60,17 @@ def get_job_cards(workstation):
 	for d in data:
 		d["pdf_files"] = pdf_map.get(d.name, [])
 
-	downtime_map = _open_downtime_map([d.name for d in data])
+	downtime_map = _open_downtime_map(names)
+	last_pause_map = _last_pause_map(names)
 	for d in data:
-		d["downtime"] = downtime_map.get(d.name)
+		downtime = downtime_map.get(d.name)
+		# An "On Hold" Job Card can outlive its Downtime Entry: the entry is
+		# closed automatically as soon as another job starts on the same
+		# workstation. Keep showing where/why the job was last paused instead
+		# of leaving the reason column empty.
+		if not downtime and d.get("status") == "On Hold":
+			downtime = last_pause_map.get(d.name)
+		d["downtime"] = downtime
 
 	# Ordering: Work In Progress -> On Hold -> Open (then any other status);
 	# within each group the core ordering (expected_start_date,
@@ -107,9 +115,61 @@ def _open_downtime_map(job_card_names):
 				"link": get_link_to_form("Downtime Entry", row.name),
 				"durma_kodu": row.get("custom_durma_kodu") or "",
 				"remarks": row.remarks or "",
+				"is_open": True,
 			},
 		)
 	return out
+
+
+def _last_pause_map(job_card_names):
+	"""Last pause reason of each Job Card, from its own time logs.
+
+	Downtime Entries are closed when production resumes, so a Job Card that is
+	still ``On Hold`` may no longer have an open entry. The pause reason and
+	the operator's note are kept on the Job Card Time Log, and this is what the
+	Workstation card shows in that case.
+	"""
+	if not job_card_names:
+		return {}
+
+	log_meta = frappe.get_meta("Job Card Time Log")
+	fields = ["parent", "idx", "from_time", "to_time", "durma_nedeni"]
+	for field in ("custom_table_durma_kodu", "durma_kodu", "aciklama_operasyon"):
+		if log_meta.has_field(field):
+			fields.append(field)
+
+	rows = frappe.get_all(
+		"Job Card Time Log",
+		filters={"parent": ["in", job_card_names]},
+		fields=fields,
+		order_by="parent asc, idx desc",
+	)
+
+	out = {}
+	for row in rows:
+		# keep the most recent time log only; if it is not a pause, there is
+		# nothing to show for this Job Card
+		if row.parent in out:
+			continue
+		out[row.parent] = None
+		if row.get("durma_nedeni") and row.get("durma_nedeni") != "Duruş":
+			continue
+
+		code = row.get("custom_table_durma_kodu") or row.get("durma_kodu") or ""
+		remarks = row.get("aciklama_operasyon") or ""
+		if not code and not remarks:
+			continue
+
+		out[row.parent] = {
+			"name": "",
+			"link": "",
+			"durma_kodu": code,
+			"remarks": remarks,
+			"is_open": False,
+			"from_time": str(row.get("to_time") or row.get("from_time") or ""),
+		}
+
+	return {name: entry for name, entry in out.items() if entry}
 
 
 # ---------------------------------------------------------------------------
@@ -121,8 +181,35 @@ def _open_downtime_map(job_card_names):
 # ---------------------------------------------------------------------------
 
 
+def _workstation_filters(plant_floor=None, status=None):
+	"""Common Workstation filters for the live board (optional Plant Floor)."""
+	filters = {}
+	if plant_floor:
+		filters["plant_floor"] = plant_floor
+	if status:
+		filters["status"] = status
+	return filters
+
+
 @frappe.whitelist()
-def get_active_downtimes():
+def get_plant_floors():
+	"""Plant Floor (Bölüm) options that are assigned to at least one workstation.
+
+	Used by the live board filter. Empty/NULL assignments are ignored, and the
+	list is ordered by name so the dropdown stays stable.
+	"""
+	rows = frappe.get_list(
+		"Workstation",
+		fields=["plant_floor"],
+		distinct=True,
+		order_by="plant_floor asc",
+		limit_page_length=0,
+	)
+	return sorted({row.plant_floor for row in rows if row.plant_floor})
+
+
+@frappe.whitelist()
+def get_active_downtimes(plant_floor=None):
 	"""Workstations that are currently in downtime, longest stop first.
 
 	Reads the `Downtime Entry` table (the feature is provisioned on
@@ -133,6 +220,7 @@ def get_active_downtimes():
 		name               Downtime Entry name
 		workstation        Workstation name
 		workstation_name   Workstation display name
+		plant_floor        Workstation Plant Floor (Bölüm)
 		status             Workstation.status (Production / Off / ...)
 		image              Workstation "off" status image (fallback: "on")
 		from_time          stop timestamp (raw)
@@ -202,9 +290,23 @@ def get_active_downtimes():
 			for w in frappe.get_all(
 				"Workstation",
 				filters={"name": ["in", ws_names]},
-				fields=["name", "workstation_name", "status", "on_status_image", "off_status_image"],
+				fields=[
+					"name",
+					"workstation_name",
+					"plant_floor",
+					"status",
+					"on_status_image",
+					"off_status_image",
+				],
 			)
 		}
+
+	if plant_floor:
+		rows = [
+			r for r in rows if (ws_info.get(r.workstation) or {}).get("plant_floor") == plant_floor
+		]
+		if not rows:
+			return []
 
 	operator_ids = list({r.operator for r in rows if r.operator})
 	operator_names = {}
@@ -230,6 +332,7 @@ def get_active_downtimes():
 				"name": r.name,
 				"workstation": r.workstation,
 				"workstation_name": ws.get("workstation_name") or r.workstation,
+				"plant_floor": ws.get("plant_floor") or "",
 				"status": ws.get("status"),
 				"image": ws.get("off_status_image") or ws.get("on_status_image") or "",
 				"from_time": str(r.from_time or ""),
@@ -246,6 +349,310 @@ def get_active_downtimes():
 		)
 
 	out.sort(key=lambda d: d["elapsed_seconds"], reverse=True)
+	return out
+
+
+def _active_downtime_count(plant_floor=None):
+	"""Number of workstations the live board would show as stopped.
+
+	Mirrors ``get_active_downtimes``: the latest open entry per workstation,
+	ignoring workstations that are producing right now. Kept lightweight so the
+	header counters can be refreshed without building the full board payload.
+	"""
+	if not frappe.db.exists("DocType", "Downtime Entry"):
+		return 0
+	if not frappe.get_meta("Downtime Entry").has_field("custom_job_card"):
+		# Downtime feature not provisioned on this site.
+		return 0
+
+	rows = frappe.get_all(
+		"Downtime Entry",
+		filters={"to_time": ["is", "not set"], "docstatus": ["<", 2]},
+		fields=["workstation"],
+		order_by="from_time desc",
+	)
+	if not rows:
+		return 0
+
+	latest = {}
+	for row in rows:
+		latest.setdefault(row.workstation, row)
+
+	from herdem_manufacturing.overrides.workstation import get_producing_workstations
+
+	producing = get_producing_workstations()
+	names = [ws for ws in latest if ws and ws not in producing]
+
+	if plant_floor and names:
+		names = frappe.get_all(
+			"Workstation",
+			filters={"name": ["in", names], "plant_floor": plant_floor},
+			pluck="name",
+		)
+	return len(names)
+
+
+@frappe.whitelist()
+def get_workstation_status_counts(plant_floor=None):
+	"""Workstation counts by status for the live board header.
+
+	``Down`` is the number of workstations with an open Downtime Entry; ``Idle``
+	machines are not producing but have no downtime record, so they must not be
+	counted as stopped. When ``plant_floor`` is given, only that section is
+	counted (used for the filtered tab counters).
+	"""
+	counts = {}
+	for row in frappe.get_list(
+		"Workstation",
+		filters=_workstation_filters(plant_floor),
+		fields=["status"],
+		limit_page_length=0,
+	):
+		status = row.get("status") or "Unknown"
+		counts[status] = counts.get(status, 0) + 1
+	counts["Down"] = _active_downtime_count(plant_floor)
+	return counts
+
+
+@frappe.whitelist()
+def get_idle_workstations(plant_floor=None):
+	"""Idle workstations with their last job, for the "Boşta" board tab."""
+	from frappe.utils import format_datetime, get_datetime, now_datetime
+
+	workstations = frappe.get_list(
+		"Workstation",
+		filters=_workstation_filters(plant_floor, "Idle"),
+		fields=["name", "workstation_name", "plant_floor", "workstation_type"],
+		order_by="plant_floor asc, name asc",
+		limit_page_length=0,
+	)
+	if not workstations:
+		return []
+
+	names = [w.name for w in workstations]
+	placeholders = ", ".join(["%s"] * len(names))
+	rows = frappe.db.sql(
+		f"""
+		SELECT workstation, name, work_order, production_item, item_name, status,
+		       actual_end_date, modified
+		FROM (
+			SELECT jc.workstation, jc.name, jc.work_order, jc.production_item,
+			       jc.item_name, jc.status, jc.actual_end_date, jc.modified,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY jc.workstation ORDER BY jc.modified DESC
+			       ) AS rn
+			FROM `tabJob Card` jc
+			WHERE jc.docstatus < 2 AND jc.workstation IN ({placeholders})
+		) latest
+		WHERE latest.rn = 1
+		""",
+		names,
+		as_dict=True,
+	)
+	by_workstation = {row.get("workstation"): row for row in rows}
+
+	# Operator of the last time log of each job card.
+	job_cards = [row.get("name") for row in rows]
+	log_map = {}
+	if job_cards:
+		logs = frappe.get_all(
+			"Job Card Time Log",
+			filters={"parent": ["in", job_cards]},
+			fields=["parent", "employee", "from_time", "to_time"],
+			order_by="parent asc, idx desc",
+		)
+		for log in logs:
+			log_map.setdefault(log.get("parent"), log)
+
+	employee_names = {}
+	employee_ids = list({log.get("employee") for log in log_map.values() if log.get("employee")})
+	if employee_ids:
+		employee_names = {
+			e.name: e.employee_name
+			for e in frappe.get_all(
+				"Employee",
+				filters={"name": ["in", employee_ids]},
+				fields=["name", "employee_name"],
+			)
+		}
+
+	now = now_datetime()
+	out = []
+	for ws in workstations:
+		jc = by_workstation.get(ws.name)
+		log = log_map.get(jc.get("name")) if jc else None
+
+		last_activity = None
+		if jc:
+			last_activity = jc.get("actual_end_date") or jc.get("modified")
+		last_dt = get_datetime(last_activity) if last_activity else None
+
+		out.append(
+			{
+				"workstation": ws.name,
+				"workstation_name": ws.workstation_name or ws.name,
+				"plant_floor": ws.plant_floor or "",
+				"workstation_type": ws.workstation_type or "",
+				"status": "Idle",
+				"last_job_card": jc.get("name") if jc else "",
+				"last_work_order": jc.get("work_order") if jc else "",
+				"last_job_status": jc.get("status") if jc else "",
+				"item": (jc.get("item_name") or jc.get("production_item")) if jc else "",
+				"operator": (log.get("employee") if log else "") or "",
+				"operator_name": employee_names.get(log.get("employee") if log else "") or "",
+				"last_activity": str(last_dt or ""),
+				"last_activity_display": format_datetime(last_dt, "dd-MM-yyyy HH:mm")
+				if last_dt
+				else "",
+				"idle_seconds": max(int((now - last_dt).total_seconds()), 0) if last_dt else None,
+			}
+		)
+
+	# Longest idle first; workstations without a job go last.
+	out.sort(key=lambda d: (d["idle_seconds"] is None, -(d["idle_seconds"] or 0)))
+	return out
+
+
+@frappe.whitelist()
+def get_producing_workstations_detail(plant_floor=None):
+	"""Machines currently producing, with their running job and operator."""
+	from frappe.utils import format_datetime, get_datetime, now_datetime
+
+	open_logs = frappe.get_all(
+		"Job Card Time Log",
+		filters={"from_time": ["is", "set"], "to_time": ["is", "not set"]},
+		fields=["parent", "employee", "from_time"],
+		order_by="parent asc, from_time asc",
+	)
+	if not open_logs:
+		return []
+
+	log_map = {}
+	for log in open_logs:
+		log_map.setdefault(log.get("parent"), []).append(log)
+
+	jobs = frappe.get_all(
+		"Job Card",
+		filters={
+			"name": ["in", list(log_map)],
+			"docstatus": ["<", 2],
+			"status": "Work In Progress",
+			"workstation": ["is", "set"],
+		},
+		fields=[
+			"name",
+			"workstation",
+			"work_order",
+			"production_item",
+			"item_name",
+			"operation",
+			"for_quantity",
+			"total_completed_qty",
+			"transferred_qty",
+			"project",
+			"expected_end_date",
+		],
+	)
+	if not jobs:
+		return []
+
+	workstation_names = list({job.get("workstation") for job in jobs if job.get("workstation")})
+	workstations = {
+		row.name: row
+		for row in frappe.get_all(
+			"Workstation",
+			filters={"name": ["in", workstation_names]},
+			fields=["name", "workstation_name", "plant_floor", "workstation_type"],
+		)
+	}
+
+	if plant_floor:
+		jobs = [
+			job
+			for job in jobs
+			if (workstations.get(job.get("workstation")) or {}).get("plant_floor") == plant_floor
+		]
+		if not jobs:
+			return []
+
+	work_order_names = list({job.get("work_order") for job in jobs if job.get("work_order")})
+	work_orders = {}
+	if work_order_names:
+		work_orders = {
+			row.name: row
+			for row in frappe.get_all(
+				"Work Order",
+				filters={"name": ["in", work_order_names]},
+				fields=["name", "sales_order", "project", "item_name"],
+			)
+		}
+
+	employee_ids = list(
+		{
+			log.get("employee")
+			for logs in log_map.values()
+			for log in logs
+			if log.get("employee")
+		}
+	)
+	employee_names = {}
+	if employee_ids:
+		employee_names = {
+			row.name: row.employee_name
+			for row in frappe.get_all(
+				"Employee",
+				filters={"name": ["in", employee_ids]},
+				fields=["name", "employee_name"],
+			)
+		}
+
+	now = now_datetime()
+	out = []
+	for job in jobs:
+		logs = log_map.get(job.get("name")) or []
+		start_times = [get_datetime(log.get("from_time")) for log in logs if log.get("from_time")]
+		start = min(start_times) if start_times else None
+
+		operators = []
+		for log in logs:
+			name = employee_names.get(log.get("employee")) or log.get("employee")
+			if name and name not in operators:
+				operators.append(name)
+
+		ws = workstations.get(job.get("workstation")) or {}
+		wo = work_orders.get(job.get("work_order")) or {}
+		expected_end = job.get("expected_end_date")
+
+		out.append(
+			{
+				"workstation": job.get("workstation"),
+				"workstation_name": ws.get("workstation_name") or job.get("workstation"),
+				"plant_floor": ws.get("plant_floor") or "",
+				"workstation_type": ws.get("workstation_type") or "",
+				"status": "Production",
+				"job_card": job.get("name"),
+				"work_order": job.get("work_order") or "",
+				"sales_order": wo.get("sales_order") or "",
+				"project": job.get("project") or wo.get("project") or "",
+				"item": job.get("item_name") or wo.get("item_name") or job.get("production_item") or "",
+				"item_code": job.get("production_item") or "",
+				"operation": job.get("operation") or "",
+				"operators": operators,
+				"operator": ", ".join(operators),
+				"from_time": str(start or ""),
+				"from_time_display": format_datetime(start, "dd-MM-yyyy HH:mm") if start else "",
+				"elapsed_seconds": max(int((now - start).total_seconds()), 0) if start else 0,
+				"for_quantity": job.get("for_quantity") or 0,
+				"completed_qty": job.get("total_completed_qty") or 0,
+				"transferred_qty": job.get("transferred_qty") or 0,
+				"expected_end_date": str(expected_end or ""),
+				"expected_end_display": format_datetime(expected_end, "dd-MM-yyyy HH:mm")
+				if expected_end
+				else "",
+			}
+		)
+
+	out.sort(key=lambda d: -(d["elapsed_seconds"] or 0))
 	return out
 
 

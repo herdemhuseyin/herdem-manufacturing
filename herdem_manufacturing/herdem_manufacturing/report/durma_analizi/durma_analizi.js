@@ -41,5 +41,12 @@ frappe.query_reports["Durma Analizi"] = {
 			fieldtype: "Link",
 			options: "Durma Kodu",
 		},
+		{
+			fieldname: "planli_durus",
+			label: __("Planlı / Plansız"),
+			fieldtype: "Select",
+			options: ["", "Plansız", "Planlı"],
+			default: "",
+		},
 	],
 };

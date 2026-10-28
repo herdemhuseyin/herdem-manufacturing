@@ -26,7 +26,9 @@ def get_columns():
 	return [
 		{"fieldname": "date", "label": _("Tarih"), "fieldtype": "Date", "width": 110},
 		{"fieldname": "planned_mins", "label": _("Planlanan (dk)"), "fieldtype": "Float", "width": 120},
+		{"fieldname": "planned_downtime_mins", "label": _("Planlı Duruş (dk)"), "fieldtype": "Float", "width": 120},
 		{"fieldname": "run_mins", "label": _("Çalışma (dk)"), "fieldtype": "Float", "width": 110},
+		{"fieldname": "unplanned_downtime_mins", "label": _("Plansız Duruş (dk)"), "fieldtype": "Float", "width": 130},
 		{"fieldname": "over_mins", "label": _("Fazla Mesai (dk)"), "fieldtype": "Float", "width": 130},
 		{"fieldname": "suspicious_logs", "label": _("Şüpheli Kayıt"), "fieldtype": "Int", "width": 110},
 		{"fieldname": "clipped_mins", "label": _("Kırpılan (dk)"), "fieldtype": "Float", "width": 110},

@@ -514,5 +514,40 @@ frappe.ui.form.on("Workstation", {
 	refresh(frm) {
 		herdem_patch_workstation_dashboard();
 		herdem_add_adhoc_buttons(frm);
+		herdem_show_shift_summary(frm);
 	},
 });
+
+// Vardiya özeti: günlük net planlanan süre ve vardiya sayısı.
+// OEE "Planlanan" süresi bu tanımdan gelir (bkz. herdem_manufacturing/vardiya.py).
+function herdem_show_shift_summary(frm) {
+	if (!frm.doc || frm.doc.__islocal) return;
+
+	const rows = (frm.doc.working_hours || []).filter(
+		(r) => r.start_time != null && r.end_time != null && (r.enabled === undefined || r.enabled)
+	);
+	if (!rows.length) {
+		frm.dashboard.add_indicator(__("Vardiya tanımı yok - OEE varsayılan 8 saat"), "orange");
+		return;
+	}
+
+	let net = 0;
+	rows.forEach((r) => {
+		const gross = herdem_time_to_minutes(r.end_time) - herdem_time_to_minutes(r.start_time);
+		net += (gross > 0 ? gross : 0) - (r.custom_planli_mola_dk || 0);
+	});
+	const hours = Math.max(net, 0) / 60;
+
+	let label = __("Vardiya: {0} x {1} sa", [rows.length, flt(hours, 1)]);
+	frm.dashboard.add_indicator(label, rows.length > 1 ? "purple" : "blue");
+
+	if (frm.doc.custom_vardiya_tipi === "Çoklu Vardiya" && rows.length < 2) {
+		frm.dashboard.add_indicator(__("Çoklu vardiya seçili ama tek satır var"), "orange");
+	}
+}
+
+function herdem_time_to_minutes(value) {
+	if (!value) return 0;
+	const parts = String(value).split(":");
+	return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+}

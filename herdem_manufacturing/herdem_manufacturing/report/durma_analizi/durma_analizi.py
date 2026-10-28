@@ -7,7 +7,9 @@
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import add_days, cint, flt, getdate
+
+from herdem_manufacturing import vardiya
 
 
 def execute(filters=None):
@@ -35,7 +37,11 @@ def get_columns():
 		{"fieldname": "from_time", "label": _("Başlangıç"), "fieldtype": "Datetime", "width": 140},
 		{"fieldname": "to_time", "label": _("Bitiş"), "fieldtype": "Datetime", "width": 140},
 		{"fieldname": "downtime", "label": _("Durma (dk)"), "fieldtype": "Float", "width": 110},
+		{"fieldname": "vardiya_ici_dk", "label": _("Vardiya İçi (dk)"), "fieldtype": "Float", "width": 125},
+		{"fieldname": "vardiya_disi_dk", "label": _("Vardiya Dışı (dk)"), "fieldtype": "Float", "width": 125},
+		{"fieldname": "vardiya", "label": _("Vardiya"), "fieldtype": "Data", "width": 120},
 		{"fieldname": "custom_durma_kodu", "label": _("Durma Kodu"), "fieldtype": "Link", "options": "Durma Kodu", "width": 200},
+		{"fieldname": "planli_durus", "label": _("Planlı / Plansız"), "fieldtype": "Data", "width": 120},
 		{"fieldname": "stop_reason", "label": _("Stop Reason"), "fieldtype": "Data", "width": 170},
 		{"fieldname": "remarks", "label": _("Açıklama"), "fieldtype": "Data", "width": 200},
 	]
@@ -55,6 +61,9 @@ def get_data(filters):
 		conditions["custom_work_order"] = filters.get("work_order")
 	if filters.get("durma_kodu"):
 		conditions["custom_durma_kodu"] = filters.get("durma_kodu")
+	planli = filters.get("planli_durus")
+	if planli not in (None, "", "Tümü"):
+		conditions["custom_planli_durus"] = 1 if str(planli).strip().lower() in ("planlı", "planli", "1") else 0
 
 	rows = frappe.get_all(
 		"Downtime Entry",
@@ -71,6 +80,7 @@ def get_data(filters):
 			"custom_job_card",
 			"custom_work_order",
 			"custom_durma_kodu",
+			"custom_planli_durus",
 		],
 		order_by="from_time desc",
 		limit_page_length=0,
@@ -85,10 +95,31 @@ def get_data(filters):
 		):
 			name_map[e.name] = e.employee_name
 
+	book = vardiya.ShiftBook()
+
 	for r in rows:
 		r["date"] = getdate(r.from_time) if r.get("from_time") else None
 		r["operator_name"] = name_map.get(r.get("operator"))
 		r["downtime"] = flt(r.get("downtime"), 2)
+		r["planli_durus"] = _("Planlı") if cint(r.get("custom_planli_durus")) else _("Plansız")
+
+		window = book.window_at(r.workstation, r.from_time) if r.get("workstation") else None
+		r["vardiya"] = window["name"] if window else _("Vardiya Dışı")
+
+		# Duruşun vardiya penceresi içine düşen kısmı OEE'ye girer; gece/hafta
+		# sonu gibi vardiya dışı süreler ayrı gösterilir.
+		start = r.get("from_time")
+		end = r.get("to_time")
+		if start and end and r.get("workstation"):
+			windows = book.windows(
+				r.workstation, getdate(add_days(getdate(start), -1)), getdate(add_days(getdate(end), 1))
+			)
+			within, outside = vardiya.overlap_minutes(start, end, windows)
+			r["vardiya_ici_dk"] = round(within, 1)
+			r["vardiya_disi_dk"] = round(outside, 1)
+		else:
+			r["vardiya_ici_dk"] = None
+			r["vardiya_disi_dk"] = None
 
 	return rows
 
@@ -100,7 +131,10 @@ def get_chart(data):
 	by_reason = {}
 	for r in data:
 		key = r.get("custom_durma_kodu") or r.get("stop_reason") or _("Belirsiz")
-		by_reason[key] = by_reason.get(key, 0) + flt(r.get("downtime"))
+		minutes = r.get("vardiya_ici_dk")
+		if minutes is None:
+			minutes = r.get("downtime")
+		by_reason[key] = by_reason.get(key, 0) + flt(minutes)
 
 	# top 10, sorted desc
 	items = sorted(by_reason.items(), key=lambda x: x[1], reverse=True)[:10]

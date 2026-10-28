@@ -251,6 +251,7 @@ def get_active_downtimes(plant_floor=None):
 		"custom_work_order",
 		"custom_malzeme_adı",
 		"custom_malzemeürünler",
+		"custom_planli_durus",
 	):
 		if meta.has_field(field):
 			fields.append(field)
@@ -321,11 +322,15 @@ def get_active_downtimes(plant_floor=None):
 		}
 
 	now = now_datetime()
+	from herdem_manufacturing import vardiya
+
+	book = vardiya.ShiftBook()
 	out = []
 	for r in rows:
 		ws = ws_info.get(r.workstation) or {}
 		from_dt = get_datetime(r.from_time) if r.from_time else now
 		elapsed = int((now - from_dt).total_seconds())
+		window = book.window_at(r.workstation, from_dt) if r.workstation else None
 
 		out.append(
 			{
@@ -345,6 +350,9 @@ def get_active_downtimes(plant_floor=None):
 				"job_card": r.get("custom_job_card") or "",
 				"work_order": r.get("custom_work_order") or "",
 				"item": r.get("custom_malzeme_adı") or r.get("custom_malzemeürünler") or "",
+				"planli": int(r.get("custom_planli_durus") or 0),
+				"vardiya": window["name"] if window else "",
+				"vardiya_disi": 0 if window else 1,
 			}
 		)
 

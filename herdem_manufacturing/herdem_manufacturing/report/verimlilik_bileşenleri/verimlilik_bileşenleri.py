@@ -30,6 +30,7 @@ def get_columns():
 		{"fieldname": "workstation", "label": _("İş Merkezi"), "fieldtype": "Link", "options": "Workstation", "width": 190},
 		{"fieldname": "planned_mins", "label": _("Planlanan (dk)"), "fieldtype": "Float", "width": 120},
 		{"fieldname": "run_mins", "label": _("Çalışma (dk)"), "fieldtype": "Float", "width": 110},
+		{"fieldname": "unplanned_downtime_mins", "label": _("Plansız Duruş (dk)"), "fieldtype": "Float", "width": 130},
 		{"fieldname": "availability", "label": _("Kullanılabilirlik"), "fieldtype": "Percent", "width": 120},
 		{"fieldname": "performance", "label": _("Performans"), "fieldtype": "Percent", "width": 110},
 		{"fieldname": "quality", "label": _("Kalite"), "fieldtype": "Percent", "width": 90},

@@ -7,7 +7,9 @@
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import add_days, cint, flt, getdate
+
+from herdem_manufacturing import vardiya
 
 
 
@@ -22,14 +24,17 @@ def execute(filters=None):
 	chart = {
 		"data": {
 			"labels": [r["workstation"] or _("Belirsiz") for r in rows],
-			"datasets": [{"name": _("Durma (saat)"), "values": [r["hours"] for r in rows]}],
+			"datasets": [{"name": _("Vardiya içi durma (saat)"), "values": [r["hours"] for r in rows]}],
 		},
 		"type": "bar",
 	}
 
 	columns = [
 		{"fieldname": "workstation", "label": _("İş Merkezi"), "fieldtype": "Link", "options": "Workstation", "width": 220},
-		{"fieldname": "hours", "label": _("Durma (saat)"), "fieldtype": "Float", "width": 140},
+		{"fieldname": "hours", "label": _("Vardiya İçi (saat)"), "fieldtype": "Float", "width": 150},
+		{"fieldname": "planned_hours", "label": _("Planlı (saat)"), "fieldtype": "Float", "width": 130},
+		{"fieldname": "unplanned_hours", "label": _("Plansız (saat)"), "fieldtype": "Float", "width": 130},
+		{"fieldname": "outside_hours", "label": _("Vardiya Dışı (saat)"), "fieldtype": "Float", "width": 150},
 		{"fieldname": "entries", "label": _("Kayıt"), "fieldtype": "Int", "width": 90},
 	]
 
@@ -37,24 +42,46 @@ def execute(filters=None):
 
 
 def get_rows(filters):
-	rows = frappe.db.sql(
-		"""
-		SELECT workstation, ROUND(SUM(IFNULL(custom_durma_saati, 0)), 2) AS hours, COUNT(*) AS entries
-		FROM `tabDowntime Entry`
-		WHERE docstatus < 2
-			AND (%(from_date)s IS NULL OR from_time >= %(from_date)s)
-			AND (%(to_date)s IS NULL OR to_time <= CONCAT(%(to_date)s, ' 23:59:59'))
-			AND (%(workstation)s IS NULL OR workstation = %(workstation)s)
-		GROUP BY workstation
-		ORDER BY hours DESC
-		LIMIT 12
-		""",
-		{
-			"from_date": filters.get("from_date") or None,
-			"to_date": filters.get("to_date") or None,
-			"workstation": filters.get("workstation") or None,
+	rows = frappe.get_all(
+		"Downtime Entry",
+		filters={
+			"docstatus": ["<", 2],
+			"workstation": ["is", "set"],
+			"from_time": ["between", [filters.get("from_date") or "2000-01-01", f"{filters.get('to_date') or '2100-01-01'} 23:59:59"]],
 		},
-		as_dict=True,
+		fields=["workstation", "from_time", "to_time", "downtime", "custom_planli_durus"],
+		limit_page_length=0,
 	)
+	if filters.get("workstation"):
+		rows = [r for r in rows if r.get("workstation") == filters["workstation"]]
 
-	return rows or []
+	book = vardiya.ShiftBook()
+	by_ws = {}
+	for r in rows:
+		start = r.get("from_time")
+		end = r.get("to_time")
+		if not start or not end:
+			continue
+		windows = book.windows(
+			r.workstation, getdate(add_days(getdate(start), -1)), getdate(add_days(getdate(end), 1))
+		)
+		within, outside = vardiya.overlap_minutes(start, end, windows)
+		bucket = by_ws.setdefault(
+			r.workstation, {"workstation": r.workstation, "minutes": 0.0, "planned": 0.0, "outside": 0.0, "entries": 0}
+		)
+		bucket["minutes"] += within
+		bucket["outside"] += outside
+		if cint(r.get("custom_planli_durus")):
+			bucket["planned"] += within
+		bucket["entries"] += 1
+
+	out = []
+	for row in by_ws.values():
+		row["hours"] = round(row["minutes"] / 60.0, 2)
+		row["planned_hours"] = round(row["planned"] / 60.0, 2)
+		row["unplanned_hours"] = round((row["minutes"] - row["planned"]) / 60.0, 2)
+		row["outside_hours"] = round(row["outside"] / 60.0, 2)
+		out.append(row)
+
+	out.sort(key=lambda r: r["hours"], reverse=True)
+	return out[:12]

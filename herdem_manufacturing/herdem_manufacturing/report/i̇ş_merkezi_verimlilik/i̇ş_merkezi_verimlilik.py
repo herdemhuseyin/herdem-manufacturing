@@ -3,7 +3,8 @@
 #
 # İş Merkezi Verimlilik (OEE) raporu.
 # Hesaplama: herdem_manufacturing/oee.py
-#   Kullanılabilirlik = Çalışma / Planlanan (Pazartesi-Cuma x günlük çalışma saati)
+#   Planlanan         = iş merkezinin vardiya süresi (tek / çoklu vardiya)
+#   Kullanılabilirlik = Çalışma / (Planlanan - Planlı Duruş)
 #   Performans        = Standart / Çalışma
 #   Kalite            = (Üretilen - Fire) / Üretilen
 #   OEE               = Kullanılabilirlik x Performans x Kalite
@@ -33,7 +34,11 @@ def get_columns():
 	return [
 		{"fieldname": "workstation", "label": _("İş Merkezi"), "fieldtype": "Link", "options": "Workstation", "width": 180},
 		{"fieldname": "planned_mins", "label": _("Planlanan (dk)"), "fieldtype": "Float", "width": 120},
+		{"fieldname": "planned_downtime_mins", "label": _("Planlı Duruş (dk)"), "fieldtype": "Float", "width": 120},
+		{"fieldname": "effective_planned_mins", "label": _("Net Planlanan (dk)"), "fieldtype": "Float", "width": 125},
 		{"fieldname": "run_mins", "label": _("Çalışma (dk)"), "fieldtype": "Float", "width": 110},
+		{"fieldname": "unplanned_downtime_mins", "label": _("Plansız Duruş (dk)"), "fieldtype": "Float", "width": 130},
+		{"fieldname": "downtime_outside_mins", "label": _("Vardiya Dışı (dk)"), "fieldtype": "Float", "width": 125},
 		{"fieldname": "over_mins", "label": _("Fazla Mesai (dk)"), "fieldtype": "Float", "width": 130},
 		{"fieldname": "suspicious_logs", "label": _("Şüpheli Kayıt"), "fieldtype": "Int", "width": 110},
 		{"fieldname": "clipped_mins", "label": _("Kırpılan (dk)"), "fieldtype": "Float", "width": 110},

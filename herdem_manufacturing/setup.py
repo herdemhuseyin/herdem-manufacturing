@@ -135,6 +135,116 @@ DOWNTIME_ENTRY_FIELDS = [
 	},
 ]
 
+# ---------------------------------------------------------------------------
+# Vardiya yapısı ve planlı / plansız duruş
+# ---------------------------------------------------------------------------
+# İş merkezleri ilk etapta "gün içi / tek vardiya / 8 saat" olarak kurulur;
+# 2 veya 3 vardiya gereken iş merkezlerinde "Working Hours" tablosuna ek satır
+# eklenir (bkz. vardiya.py).
+WORKSTATION_SHIFT_FIELDS = [
+	{
+		"fieldname": "custom_vardiya_tipi",
+		"label": "Vardiya Tipi",
+		"fieldtype": "Select",
+		"options": "Gün İçi (Tek Vardiya)\nÇoklu Vardiya",
+		"default": "Gün İçi (Tek Vardiya)",
+		"insert_after": "total_working_hours",
+		"in_standard_filter": 1,
+		"description": "Çoklu vardiyada aşağıdaki Working Hours tablosuna 2 veya 3 satır girin.",
+	},
+	{
+		"fieldname": "custom_calisma_gunleri",
+		"label": "Çalışma Günleri",
+		"fieldtype": "Select",
+		"options": "Hafta İçi (Pzt-Cum)\nPazartesi-Cumartesi\nHer Gün",
+		"default": "Hafta İçi (Pzt-Cum)",
+		"insert_after": "custom_vardiya_tipi",
+	},
+	{
+		"fieldname": "custom_otomatik_vardiya_sonu",
+		"label": "Vardiya Sonunda Duruşu Otomatik Kapat",
+		"fieldtype": "Check",
+		"default": "1",
+		"insert_after": "custom_calisma_gunleri",
+		"description": "Vardiya bitişinde açık kalan vardiya sonu (D14) duruş kaydı otomatik kapatılır.",
+	},
+]
+
+WORKING_HOUR_SHIFT_FIELDS = [
+	{
+		"fieldname": "custom_vardiya_adi",
+		"label": "Vardiya Adı",
+		"fieldtype": "Data",
+		"insert_after": "end_time",
+		"in_list_view": 1,
+		"columns": 3,
+	},
+	{
+		"fieldname": "custom_planli_mola_dk",
+		"label": "Planlı Mola (dk)",
+		"fieldtype": "Float",
+		"default": "0",
+		"insert_after": "custom_vardiya_adi",
+		"in_list_view": 1,
+		"columns": 2,
+		"description": "Vardiya içindeki çay/yemek molası. Planlanan süreden düşülür.",
+	},
+]
+
+DURMA_KODU_FLAGS = [
+	{
+		"fieldname": "custom_planli",
+		"label": "Planlı Duruş",
+		"fieldtype": "Check",
+		"default": "0",
+		"insert_after": "durma_kodu_aciklama",
+		"in_list_view": 1,
+		"columns": 2,
+		"description": "Planlı duruşlar (mola, planlı bakım, eğitim, vardiya sonu) üretim kaybı sayılmaz.",
+	},
+	{
+		"fieldname": "custom_vardiya_sonu",
+		"label": "Vardiya Sonu Kodu",
+		"fieldtype": "Check",
+		"default": "0",
+		"insert_after": "custom_planli",
+		"in_list_view": 1,
+		"columns": 2,
+		"description": "Bu kodla açılan duruş, vardiya bitişinde otomatik kapatılır.",
+	},
+]
+
+DOWNTIME_PLAN_FIELDS = [
+	{
+		"fieldname": "custom_planli_durus",
+		"label": "Planlı Duruş",
+		"fieldtype": "Check",
+		"read_only": 1,
+		"insert_after": "custom_durma_kodu",
+		"in_standard_filter": 1,
+	},
+	{
+		"fieldname": "custom_vardiya_sonu_kaydi",
+		"label": "Vardiya Sonu Kaydı",
+		"fieldtype": "Check",
+		"read_only": 1,
+		"insert_after": "custom_planli_durus",
+	},
+]
+
+# İlk kurulumda planlı sayılacak durma kodları (kod ön eki: D01, D14 ...)
+PLANNED_DURMA_KODLARI = {"D01", "D10", "D11", "D14"}
+SHIFT_END_DURMA_KODLARI = {"D14"}
+
+# Varsayılan tek vardiya: 08:00-17:00, 60 dk mola -> günde 8 saat net
+DEFAULT_SHIFT = {
+	"start_time": "08:00:00",
+	"end_time": "17:00:00",
+	"hours": 9.0,
+	"custom_vardiya_adi": "Gün İçi",
+	"custom_planli_mola_dk": 60.0,
+}
+
 DASHBOARD_CHARTS = [
 	{
 		"chart_name": "Durma Nedeni Dağılımı",
@@ -291,6 +401,7 @@ def after_migrate():
 		ensure_downtime_dashboard()
 		ensure_link_field_results_limit()
 		ensure_adhoc_job_setup()
+		ensure_shift_setup()
 		_set_report_disabled(False)
 	else:
 		_set_report_disabled(True)
@@ -346,6 +457,145 @@ def ensure_downtime_custom_fields():
 		cf.module = "Herdem Manufacturing"
 		cf.insert(ignore_permissions=True)
 		frappe.clear_cache(doctype="Downtime Entry")
+
+
+# ---------------------------------------------------------------------------
+# Vardiya kurulumu (idempotent)
+# ---------------------------------------------------------------------------
+
+
+def _ensure_custom_field(spec, doctype, module="Herdem Manufacturing"):
+	"""(yeniden) oluşturur; alan yeni eklendiyse True döner."""
+	if frappe.db.exists("Custom Field", {"dt": doctype, "fieldname": spec["fieldname"]}):
+		return False
+
+	cf = frappe.new_doc("Custom Field")
+	cf.update(spec)
+	cf.dt = doctype
+	cf.module = module
+	cf.insert(ignore_permissions=True)
+	return True
+
+
+def ensure_shift_setup():
+	"""İş merkezi vardiya alanları + planlı/plansız duruş bayrakları.
+
+	Kurulum: ilk kez çalıştığında tüm iş merkezleri "gün içi / tek vardiya /
+	8 saat" olarak tanımlanır. Sonraki çalıştırmalarda mevcut tanımlar
+	korunur; yalnızca eksik alanlar tamamlanır.
+	"""
+	created_planli = _ensure_custom_field(DURMA_KODU_FLAGS[0], "Durma Kodu")
+	_ensure_custom_field(DURMA_KODU_FLAGS[1], "Durma Kodu")
+	for spec in WORKSTATION_SHIFT_FIELDS:
+		_ensure_custom_field(spec, "Workstation")
+	for spec in WORKING_HOUR_SHIFT_FIELDS:
+		_ensure_custom_field(spec, "Workstation Working Hour")
+	for spec in DOWNTIME_PLAN_FIELDS:
+		_ensure_custom_field(spec, "Downtime Entry")
+
+	for doctype in ("Durma Kodu", "Workstation", "Workstation Working Hour", "Downtime Entry"):
+		frappe.clear_cache(doctype=doctype)
+
+	if created_planli:
+		_seed_durma_kodu_flags()
+
+	_seed_workstation_shifts()
+	_backfill_downtime_plan_flags()
+
+
+def _seed_durma_kodu_flags():
+	"""Planlı / vardiya sonu bayraklarını mevcut durma kodlarına yazar."""
+	for row in frappe.get_all("Durma Kodu", fields=["name"], limit_page_length=0):
+		code = str(row.name).split(":")[0].strip().upper()
+		frappe.db.set_value(
+			"Durma Kodu",
+			row.name,
+			{
+				"custom_planli": 1 if code in PLANNED_DURMA_KODLARI else 0,
+				"custom_vardiya_sonu": 1 if code in SHIFT_END_DURMA_KODLARI else 0,
+			},
+			update_modified=False,
+		)
+	frappe.clear_cache(doctype="Durma Kodu")
+
+
+def _seed_workstation_shifts():
+	"""Vardiya tanımı olmayan iş merkezlerine varsayılan tek vardiyayı ekler.
+
+	Workstation.save() yerine `db_update_all()` kullanılır: çekirdeğin
+	`set_total_working_hours` doğrulaması çalışmaz, mevcut kayıtların
+	modified tarihi değişmez.
+	"""
+	book_defaults = {
+		"custom_vardiya_tipi": "Gün İçi (Tek Vardiya)",
+		"custom_calisma_gunleri": "Hafta İçi (Pzt-Cum)",
+		"custom_otomatik_vardiya_sonu": 1,
+	}
+
+	for ws in frappe.get_all("Workstation", fields=["name"], limit_page_length=0):
+		doc = frappe.get_doc("Workstation", ws.name)
+		changed = False
+
+		for field, value in book_defaults.items():
+			if not doc.get(field):
+				doc.set(field, value)
+				changed = True
+
+		if not doc.get("working_hours"):
+			doc.append("working_hours", {**DEFAULT_SHIFT, "enabled": 1})
+			doc.total_working_hours = DEFAULT_SHIFT["hours"]
+			changed = True
+		else:
+			for row in doc.get("working_hours"):
+				if not row.get("custom_vardiya_adi"):
+					row.custom_vardiya_adi = f"Vardiya {row.idx}"
+					changed = True
+
+		if changed:
+			doc.flags.ignore_validate = True
+			doc.flags.ignore_permissions = True
+			# db_update_all: yeni vardiya satırlarını da yazar
+			doc.db_update_all()
+			frappe.db.commit()
+
+	frappe.clear_cache(doctype="Workstation")
+
+
+def _backfill_downtime_plan_flags():
+	"""Eski duruş kayıtlarına planlı / vardiya sonu bayraklarını doldurur.
+
+	Yalnızca bayrağı henüz yazılmamış (NULL) kayıtlar ele alınır; mevcut
+	değerler korunur.
+	"""
+	if not frappe.get_meta("Downtime Entry").has_field("custom_planli_durus"):
+		return
+
+	rows = frappe.get_all(
+		"Downtime Entry",
+		filters={"custom_planli_durus": ["is", "not set"]},
+		fields=["name", "custom_durma_kodu"],
+		limit_page_length=0,
+	)
+	if not rows:
+		return
+
+	codes = {}
+	for r in rows:
+		code = str(r.get("custom_durma_kodu") or "").split(":")[0].strip().upper()
+		flag = codes.get(code)
+		if flag is None:
+			flag = (
+				1 if code in PLANNED_DURMA_KODLARI else 0,
+				1 if code in SHIFT_END_DURMA_KODLARI else 0,
+			)
+			codes[code] = flag
+		frappe.db.set_value(
+			"Downtime Entry",
+			r.name,
+			{"custom_planli_durus": flag[0], "custom_vardiya_sonu_kaydi": flag[1]},
+			update_modified=False,
+		)
+	frappe.clear_cache(doctype="Downtime Entry")
 
 
 # ---------------------------------------------------------------------------

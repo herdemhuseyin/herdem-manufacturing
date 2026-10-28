@@ -29,7 +29,8 @@
 from datetime import timedelta
 
 import frappe
-from frappe.utils import get_datetime, now_datetime
+from frappe import _
+from frappe.utils import cint, flt, get_datetime, get_time, now_datetime, to_timedelta
 
 from erpnext.manufacturing.doctype.workstation.workstation import Workstation
 
@@ -310,6 +311,19 @@ def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_c
 	dt.stop_reason = _map_stop_reason(durma_kodu)
 	# keep the existing entry format (reason text also in remarks)
 	dt.remarks = (explanation or "") or (durma_kodu or "")
+
+	# Vardiya sonu kaydı: vardiya bittiyse kayıt hemen kapatılır. Aksi hâlde
+	# ertesi vardiyaya kadar açık kalıp gece/hafta sonu duruş gibi birikiyordu
+	# (bkz. vardiya.py). Yalnızca Durma Kodu "Vardiya Sonu Kodu" işaretliyse.
+	from herdem_manufacturing import vardiya
+
+	if vardiya.is_shift_end_code(durma_kodu) and cint(
+		frappe.db.get_value("Workstation", workstation, "custom_otomatik_vardiya_sonu")
+	):
+		close_at = vardiya.shift_close_time(workstation, from_time)
+		if close_at:
+			dt.to_time = max(get_datetime(close_at), get_datetime(from_time) + timedelta(minutes=1))
+
 	dt.flags.ignore_permissions = True
 	dt.insert(ignore_permissions=True, ignore_mandatory=True)
 	return dt
@@ -521,6 +535,36 @@ def reconcile_workstation_status(dry_run=True):
 
 
 class HerdemWorkstation(Workstation):
+	# Vardiya yapısı
+	# -------------
+	# Çekirdek, çalışma saatlerinde başlangıcın bitişten önce olmasını şart
+	# koşar ve süreyi (bitiş - başlangıç) olarak hesaplar. Gece vardiyası
+	# (ör. 22:00 -> 06:00) bu yüzden kaydedilemiyordu. Aşağıdaki iki metot
+	# gece yarısını aşan vardiyayı destekler; gündüz vardiyalarında davranış
+	# çekirdekle aynıdır.
+
+	def validate_working_hours(self, row):
+		if not row.get("start_time") or not row.get("end_time"):
+			return
+		if get_time(row.start_time) == get_time(row.end_time):
+			frappe.throw(
+				_("Row #{0}: Start Time and End Time cannot be the same").format(row.idx)
+			)
+		# bitiş < başlangıç => vardiya ertesi gün biter (gece vardiyası)
+
+	def set_total_working_hours(self):
+		self.total_working_hours = 0.0
+		for row in self.working_hours:
+			self.validate_working_hours(row)
+			if row.start_time and row.end_time:
+				start = to_timedelta(row.start_time)
+				end = to_timedelta(row.end_time)
+				hours = (end - start).total_seconds() / 3600.0
+				if hours <= 0:
+					hours += 24.0
+				row.hours = flt(hours, row.precision("hours"))
+				self.total_working_hours += row.hours
+
 	@frappe.whitelist()
 	def pause_job(self, job_card, complete_time, status, completed_qty, durma_nedeni, durma_kodu, explanation):
 		"""Close the currently open time log of a Job Card and mark it paused."""

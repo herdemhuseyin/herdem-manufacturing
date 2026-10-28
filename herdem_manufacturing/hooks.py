@@ -213,23 +213,16 @@ doc_events = {
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
-# 	"all": [
-# 		"herdem_manufacturing.tasks.all"
-# 	],
-# 	"daily": [
-# 		"herdem_manufacturing.tasks.daily"
-# 	],
-# 	"hourly": [
-# 		"herdem_manufacturing.tasks.hourly"
-# 	],
-# 	"weekly": [
-# 		"herdem_manufacturing.tasks.weekly"
-# 	],
-# 	"monthly": [
-# 		"herdem_manufacturing.tasks.monthly"
-# 	],
-# }
+scheduler_events = {
+	"cron": {
+		# Vardiya sonu duruşlarını (D14) vardiya bitişinde kapatır. Kayıtlar
+		# ertesi vardiyaya kadar açık kalırsa gece/hafta sonu duruş gibi
+		# birikiyor ve duruş/OEE göstergelerini şişiriyordu. Bkz. vardiya.py.
+		"*/10 * * * *": [
+			"herdem_manufacturing.vardiya.auto_close_shift_end_downtimes",
+		],
+	},
+}
 
 # Testing
 # -------

@@ -71,6 +71,35 @@ def _map_stop_reason(durma_kodu):
 	return STOP_REASON_MAP.get(code, "Other")
 
 
+def _validate_downtime_reason(durma_kodu, explanation):
+	"""Sunucu tarafı veri kalitesi kontrolü.
+
+	Arayüz açıklamayı zorunlu tutuyor; bu kontrol API üzerinden gelen
+	çağrıları da kapsar. Pasif (Aktif işareti kaldırılmış) bir kod yeni
+	kayıtta kullanılamaz — geçmiş kayıtlar etkilenmez.
+	"""
+	if not frappe.db.exists("DocType", "Durma Kodu"):
+		return
+
+	if not str(explanation or "").strip():
+		frappe.throw(
+			_("Durma açıklaması zorunlu: duruşun nedenini kısaca yazın."),
+			title=_("Açıklama gerekli"),
+		)
+
+	if durma_kodu:
+		meta = frappe.get_meta("Durma Kodu")
+		if meta.has_field("custom_aktif"):
+			aktif = frappe.db.get_value("Durma Kodu", durma_kodu, "custom_aktif")
+			if not cint(aktif):
+				frappe.throw(
+					_(
+						"{0} artık kullanılmıyor. Lütfen geçerli bir duruş nedeni seçin."
+					).format(durma_kodu),
+					title=_("Geçersiz duruş nedeni"),
+				)
+
+
 def _get_operator(job_card_doc):
 	"""Operator = employee of the (most recent) time log of the Job Card."""
 	for row in reversed(job_card_doc.get("time_logs") or []):
@@ -571,6 +600,8 @@ class HerdemWorkstation(Workstation):
 		import json
 
 		from erpnext.manufacturing.doctype.job_card.job_card import make_time_log
+
+		_validate_downtime_reason(durma_kodu, explanation)
 
 		dctJobCardArgs = {
 			"job_card_id": job_card,

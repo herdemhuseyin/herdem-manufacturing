@@ -326,9 +326,35 @@ DASHBOARD_CHARTS = [
 	},
 ]
 
+# Haftalık duruş kodu dağılımı + veri kalitesi özeti.
+# Yeni kod sözlüğünün (D20–D22) sahada doğru kullanılıp kullanılmadığını izler;
+# pasif kod kullanımı ve açıklamasız kayıt varsa e-posta bunu gösterir.
+WEEKLY_CODE_REPORT = "Haftalık Duruş Kodu Dağılımı"
+WEEKLY_CODE_DIGEST = {
+	"description": (
+		"<p><b>Nasıl okunur?</b> Satırlar hafta &times; duruş kodu kırılımındadır. "
+		"<b>Hafta Payı</b>, kaydın kendi tipi (planlı / plansız) içindeki payıdır; "
+		"planlı duruşlar plansız kayıpla karşılaştırılmaz.</p>"
+		"<p><b>Uyarı sütununda şu üç şey aranır:</b></p>"
+		"<ul>"
+		"<li><b>Pasif kod</b> &mdash; kaldırılmış bir kod kullanılmış (arayüz atlanmış olabilir).</li>"
+		"<li><b>Açıklama yok</b> &mdash; operatör duruş nedenini yazmamış.</li>"
+		"<li><b>Plansız kaybın %X'i</b> &mdash; tek kod haftaya hâkim; kod seçimi özensiz olabilir.</li>"
+		"</ul>"
+		"<p>Bu sütun tamamen boşsa veri kalitesi normaldir. Raporun tamamı için "
+		"aşağıdaki bağlantıyı kullanın.</p>"
+	),
+	# Not: Auto Email Report alıcıları boşluk/yeni satır ile ayrılır; virgül
+	# ayırıcıyı temizlemez (çekirdekteki replace() sonucu atanmıyor) ve
+	# doğrulama hatası verir.
+	"email_to": "uretim@erbend.com\nherdem@herdem.com",
+	"day_of_week": "Monday",
+}
+
 DOWNTIME_REPORTS = [
 	{"report_name": "Durma İş Merkezi Özeti", "ref_doctype": "Downtime Entry"},
 	{"report_name": "Durma Neden Özeti", "ref_doctype": "Downtime Entry"},
+	{"report_name": WEEKLY_CODE_REPORT, "ref_doctype": "Downtime Entry"},
 	{"report_name": OEE_REPORT_NAME, "ref_doctype": "Job Card"},
 	{"report_name": TREND_REPORT_NAME, "ref_doctype": "Job Card"},
 	{"report_name": COMPONENTS_REPORT_NAME, "ref_doctype": "Job Card"},
@@ -442,6 +468,7 @@ def after_migrate():
 		ensure_link_field_results_limit()
 		ensure_adhoc_job_setup()
 		ensure_shift_setup()
+		ensure_weekly_code_digest()
 		_set_report_disabled(False)
 	else:
 		_set_report_disabled(True)
@@ -465,6 +492,38 @@ def ensure_downtime_reports():
 		for role in REPORT_ROLES:
 			report.append("roles", {"role": role})
 		report.insert(ignore_permissions=True)
+
+
+def ensure_weekly_code_digest():
+	"""Haftalık duruş kodu dağılımı e-postasını kurar (idempotent).
+
+	Pazartesi sabahı son 7 günün kod dağılımı ve veri kalitesi özeti gider.
+	Alıcı listesi Auto Email Report kaydından düzenlenebilir; burada yalnızca
+	ilk kurulumda yazılır, sonraki migrate çalışmalarında dokunulmaz.
+	"""
+	if not frappe.db.exists("Report", WEEKLY_CODE_REPORT):
+		return
+
+	existing = frappe.db.get_value(
+		"Auto Email Report", {"report": WEEKLY_CODE_REPORT}, "name"
+	)
+	if existing:
+		return
+
+	doc = frappe.new_doc("Auto Email Report")
+	doc.report = WEEKLY_CODE_REPORT
+	doc.user = "Administrator"
+	doc.enabled = 1
+	doc.email_to = WEEKLY_CODE_DIGEST["email_to"]
+	doc.frequency = "Weekly"
+	doc.day_of_week = WEEKLY_CODE_DIGEST["day_of_week"]
+	doc.format = "HTML"
+	doc.from_date_field = "from_date"
+	doc.to_date_field = "to_date"
+	doc.dynamic_date_period = "Weekly"
+	doc.filters = "{}"
+	doc.description = WEEKLY_CODE_DIGEST["description"]
+	doc.insert(ignore_permissions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -875,6 +934,12 @@ def _downtime_shortcut_specs(dashboard_name):
 			"color": "Green",
 		},
 		{"type": "Report", "link_to": REPORT_NAME, "label": "Durma Analizi Raporu", "color": "Orange"},
+		{
+			"type": "Report",
+			"link_to": WEEKLY_CODE_REPORT,
+			"label": "Haftalık Kod Dağılımı",
+			"color": "Yellow",
+		},
 	]
 
 

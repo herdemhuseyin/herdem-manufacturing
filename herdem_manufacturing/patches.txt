@@ -4,3 +4,4 @@
 
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
+herdem_manufacturing.patches.v0_1.set_single_shift_0730_1730

@@ -527,7 +527,39 @@ frappe.ui.form.on("Workstation", {
 		herdem_add_adhoc_buttons(frm);
 		herdem_show_shift_summary(frm);
 	},
+	validate(frm) {
+		herdem_validate_shift(frm);
+	},
 });
+
+// Vardiya tipi ve çalışma saatleri zorunlu: yeni bir iş merkezi vardiyasız
+// kaydedilirse kapasite/OEE hesapları sessizce yedeğe düşer. Sunucu tarafında
+// da aynı kontrol vardır (overrides/workstation.py); buradaki kontrol, boş
+// bırakılan satırı sunucu "şimdiki saat" ile doldurmadan önce yakalar.
+function herdem_validate_shift(frm) {
+	if (!frm.doc.custom_vardiya_tipi) {
+		frappe.throw(__("Vardiya Tipi zorunludur."));
+	}
+
+	const rows = (frm.doc.working_hours || []).filter(
+		(r) => r.enabled === undefined || r.enabled
+	);
+	if (!rows.length) {
+		frappe.throw(
+			__(
+				"En az bir çalışma saati girmelisiniz. Working Hours tablosuna vardiyanın başlangıç ve bitiş saatini ekleyin."
+			)
+		);
+	}
+
+	rows.forEach((r) => {
+		if (!r.start_time || !r.end_time) {
+			frappe.throw(
+				__("Row #{0}: Başlangıç ve bitiş saati zorunludur.", [r.idx])
+			);
+		}
+	});
+}
 
 // Vardiya özeti: günlük net planlanan süre ve vardiya sayısı.
 // OEE "Planlanan" süresi bu tanımdan gelir (bkz. herdem_manufacturing/vardiya.py).
@@ -538,7 +570,7 @@ function herdem_show_shift_summary(frm) {
 		(r) => r.start_time != null && r.end_time != null && (r.enabled === undefined || r.enabled)
 	);
 	if (!rows.length) {
-		frm.dashboard.add_indicator(__("Vardiya tanımı yok - OEE varsayılan 8 saat"), "orange");
+		frm.dashboard.add_indicator(__("Vardiya tanımı yok - OEE yedek süresi kullanılır"), "orange");
 		return;
 	}
 

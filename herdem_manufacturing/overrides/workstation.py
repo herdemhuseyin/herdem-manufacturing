@@ -572,6 +572,59 @@ class HerdemWorkstation(Workstation):
 	# gece yarısını aşan vardiyayı destekler; gündüz vardiyalarında davranış
 	# çekirdekle aynıdır.
 
+	def validate(self):
+		# Vardiya tipi ve çalışma saatleri zorunlu: yeni açılan bir iş merkezi
+		# vardiyasız kaydedilirse kapasite/OEE hesapları sessizce varsayılana
+		# düşer. Arayüzde alanlar reqd olarak işaretli; bu kontrol API ve veri
+		# aktarımı yollarını da kapatır.
+		self._validate_shift_defined()
+
+	def _validate_shift_defined(self):
+		if not self.meta.has_field("custom_vardiya_tipi"):
+			return
+
+		if not str(self.get("custom_vardiya_tipi") or "").strip():
+			frappe.throw(
+				_("Vardiya Tipi zorunludur."),
+				title=_("Vardiya gerekli"),
+			)
+
+		rows = [row for row in (self.get("working_hours") or []) if cint(row.get("enabled", 1))]
+		if not rows:
+			frappe.throw(
+				_(
+					"En az bir çalışma saati girmelisiniz. Working Hours tablosuna "
+					"vardiyanın başlangıç ve bitiş saatini ekleyin."
+				),
+				title=_("Çalışma saatleri gerekli"),
+			)
+
+		for row in rows:
+			if not row.get("start_time") or not row.get("end_time"):
+				frappe.throw(
+					_("Row #{0}: Başlangıç ve bitiş saati zorunludur.").format(row.idx),
+					title=_("Çalışma saatleri gerekli"),
+				)
+
+			# Frappe, kayıt sırasında boş Time alanlarını "şimdiki saat" ile
+			# doldurur (frappe/model/create_new.py). Bu yüzden boş bırakılan
+			# satır None değil, saniyeler farkla iki saat olarak gelir. Anlamlı
+			# bir vardiya için en az 1 dakikalık süre şart koşulur.
+			start = to_timedelta(row.start_time)
+			end = to_timedelta(row.end_time)
+			seconds = (end - start).total_seconds()
+			if seconds <= 0:
+				# bitiş < başlangıç => vardiya ertesi gün biter (gece vardiyası)
+				seconds += 24 * 3600
+			if seconds < 60:
+				frappe.throw(
+					_(
+						"Row #{0}: Geçerli bir başlangıç ve bitiş saati girin "
+						"(en az 1 dakika)."
+					).format(row.idx),
+					title=_("Çalışma saatleri gerekli"),
+				)
+
 	def validate_working_hours(self, row):
 		if not row.get("start_time") or not row.get("end_time"):
 			return

@@ -5,7 +5,7 @@
 # ------------------------------------------------------
 # Her iş merkezi kendi vardiya yapısını taşır:
 #
-#   * Tek vardiya (gün içi, 8 saat)  -> varsayılan
+#   * Tek vardiya (gün içi, 07:30-17:30 / 9 saat net) -> varsayılan
 #   * 2 veya 3 vardiya               -> Workstation "Working Hours" tablosunda
 #                                       birden fazla satır
 #
@@ -41,10 +41,11 @@ from frappe.utils import (
 )
 
 DEFAULT_SHIFT_NAME = "Gün İçi"
-DEFAULT_START = "08:00:00"
-DEFAULT_END = "17:00:00"
+# Şirket standardı tek vardiya: 07:30 - 17:30, 60 dk planlı mola => 9 saat net.
+DEFAULT_START = "07:30:00"
+DEFAULT_END = "17:30:00"
 DEFAULT_BREAK_MINS = 60.0
-DEFAULT_DAILY_HOURS = 8.0
+DEFAULT_DAILY_HOURS = 9.0
 
 WEEKDAY_SETS = {
 	"Hafta İçi (Pzt-Cum)": {0, 1, 2, 3, 4},
@@ -92,7 +93,7 @@ def _to_minutes(value):
 def _shift_defs(workstation, fallback_daily_hours=DEFAULT_DAILY_HOURS):
 	"""Vardiya tanımları (dakika cinsinden).
 
-	Hiç satır yoksa tek vardiyalı varsayılan (08:00-17:00, 60 dk mola = 8 saat)
+	Hiç satır yoksa tek vardiyalı varsayılan (07:30-17:30, 60 dk mola = 9 saat)
 	kullanılır; `fallback_daily_hours` verilirse net süre ona eşitlenir.
 	"""
 	defs = []
@@ -124,14 +125,20 @@ def _shift_defs(workstation, fallback_daily_hours=DEFAULT_DAILY_HOURS):
 	if defs:
 		return defs
 
-	net = flt(fallback_daily_hours) * 60.0
+	start_min = _to_minutes(DEFAULT_START)
+	end_min = _to_minutes(DEFAULT_END)
+	gross_mins = end_min - start_min
+	if gross_mins <= 0:
+		gross_mins += 24 * 60
+	# Yedek hesapta net süre, brüt süreyi aşamaz.
+	net = min(flt(fallback_daily_hours) * 60.0, gross_mins)
 	return [
 		{
 			"name": DEFAULT_SHIFT_NAME,
-			"start_min": _to_minutes(DEFAULT_START),
-			"end_min": _to_minutes(DEFAULT_END),
-			"gross_mins": 9 * 60.0,
-			"break_mins": 9 * 60.0 - net,
+			"start_min": start_min,
+			"end_min": end_min,
+			"gross_mins": gross_mins,
+			"break_mins": gross_mins - net,
 			"net_mins": net,
 		}
 	]

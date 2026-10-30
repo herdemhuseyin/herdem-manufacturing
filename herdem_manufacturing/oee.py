@@ -48,7 +48,9 @@ from herdem_manufacturing import vardiya
 # Çalışma süresi bu eşiğin altındaysa (zaman kaydı tutulmamış) performans/OEE
 # hesaplanmaz; "standart / sıfıra yakın süre" absürt değerler verir.
 MIN_RUN_MINS = 1.0
-DEFAULT_DAILY_HOURS = 8.0
+# Vardiya tanımı olmayan iş merkezleri için yedek günlük net süre.
+# Tek vardiya standardı 07:30-17:30, 60 dk mola => 9 saat.
+DEFAULT_DAILY_HOURS = 9.0
 # Tek bir zaman kaydı için azami süre (saat). "Unutulan" kayıtlar günler
 # sürebildiği için varsayılan 24 saat ile sınırlanır.
 DEFAULT_MAX_LOG_HOURS = 24.0

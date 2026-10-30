@@ -148,6 +148,7 @@ WORKSTATION_SHIFT_FIELDS = [
 		"fieldtype": "Select",
 		"options": "Gün İçi (Tek Vardiya)\nÇoklu Vardiya",
 		"default": "Gün İçi (Tek Vardiya)",
+		"reqd": 1,
 		"insert_after": "total_working_hours",
 		"in_standard_filter": 1,
 		"description": "Çoklu vardiyada aşağıdaki Working Hours tablosuna 2 veya 3 satır girin.",
@@ -276,11 +277,11 @@ DOWNTIME_PLAN_FIELDS = [
 PLANNED_DURMA_KODLARI = {"D01", "D10", "D11", "D14", "D22"}
 SHIFT_END_DURMA_KODLARI = {"D14"}
 
-# Varsayılan tek vardiya: 08:00-17:00, 60 dk mola -> günde 8 saat net
+# Varsayılan tek vardiya: 07:30-17:30, 60 dk mola -> günde 9 saat net
 DEFAULT_SHIFT = {
-	"start_time": "08:00:00",
-	"end_time": "17:00:00",
-	"hours": 9.0,
+	"start_time": "07:30:00",
+	"end_time": "17:30:00",
+	"hours": 10.0,
 	"custom_vardiya_adi": "Gün İçi",
 	"custom_planli_mola_dk": 60.0,
 }
@@ -589,6 +590,66 @@ def _ensure_custom_field(spec, doctype, module="Herdem Manufacturing"):
 	return True
 
 
+def _set_custom_field_props(doctype, fieldname, props):
+	"""Mevcut bir Custom Field'ın özelliklerini (ör. reqd) günceller."""
+	name = frappe.db.get_value("Custom Field", {"dt": doctype, "fieldname": fieldname})
+	if not name:
+		return False
+
+	cf = frappe.get_doc("Custom Field", name)
+	changed = False
+	for key, value in props.items():
+		if cf.get(key) != value:
+			cf.set(key, value)
+			changed = True
+
+	if changed:
+		cf.save(ignore_permissions=True)
+		frappe.clear_cache(doctype=doctype)
+	return changed
+
+
+def _ensure_property_setter(doctype, fieldname, prop, value, property_type="Check"):
+	"""Standart bir alana Property Setter ile özellik ekler (idempotent)."""
+	filters = {
+		"doc_type": doctype,
+		"field_name": fieldname,
+		"property": prop,
+		"doctype_or_field": "DocField",
+	}
+	name = frappe.db.get_value("Property Setter", filters)
+	if name:
+		if frappe.db.get_value("Property Setter", name, "value") == value:
+			return False
+		ps = frappe.get_doc("Property Setter", name)
+		ps.value = value
+		ps.property_type = property_type
+		ps.save(ignore_permissions=True)
+	else:
+		ps = frappe.new_doc("Property Setter")
+		ps.update(
+			{
+				**filters,
+				"property_type": property_type,
+				"value": value,
+			}
+		)
+		ps.insert(ignore_permissions=True)
+
+	frappe.clear_cache(doctype=doctype)
+	return True
+
+
+def ensure_shift_required_fields():
+	"""Yeni iş merkezi vardiyasız / çalışma saatleri boş kaydedilemesin.
+
+	* Vardiya Tipi (custom_vardiya_tipi) zorunlu.
+	* Working Hours tablosu (`working_hours`) en az bir satır içermeli.
+	"""
+	_set_custom_field_props("Workstation", "custom_vardiya_tipi", {"reqd": 1})
+	_ensure_property_setter("Workstation", "working_hours", "reqd", "1")
+
+
 def ensure_shift_setup():
 	"""İş merkezi vardiya alanları + planlı/plansız duruş bayrakları.
 
@@ -608,6 +669,9 @@ def ensure_shift_setup():
 
 	for doctype in ("Durma Kodu", "Workstation", "Workstation Working Hour", "Downtime Entry"):
 		frappe.clear_cache(doctype=doctype)
+
+	# Vardiya ve çalışma saatleri zorunlu (yeni iş merkezi boş kaydedilemesin).
+	ensure_shift_required_fields()
 
 	if created_planli:
 		_seed_durma_kodu_flags()

@@ -5,3 +5,6 @@
 tags
 node_modules
 __pycache__
+
+# bench build ciktilari (uretilmis, hash'li dosyalar; deploy'da yeniden uretilir)
+herdem_manufacturing/public/dist/

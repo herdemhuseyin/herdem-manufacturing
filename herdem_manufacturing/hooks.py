@@ -38,6 +38,20 @@ doctype_js = {
 	"Work Order": "public/js/work_order_custom.js",
 }
 
+# Desk-wide CSS
+# --------------
+# ERPNext's Plant Floor template renders the workstation image without any size
+# constraint (see the file for the measured overflow numbers), so machine photos
+# spill out of their card and overlap the neighbours. Scoped to
+# .plant-floor-container; our own downtime board uses `hdt-` classes and is
+# unaffected.
+#
+# Bundle-style name on purpose: `bench build` turns it into a content-hashed
+# file (plant_floor.bundle.<HASH>.css) and frappe maps it through assets.json,
+# so an edited stylesheet is picked up immediately instead of being served from
+# the browser's year-long /assets cache.
+app_include_css = ["plant_floor.bundle.css"]
+
 # Desk-wide JS
 # ------------
 # Breaks an air-datepicker <-> change-event loop that freezes the whole Desk

@@ -34,11 +34,13 @@ from frappe.utils import cint, flt, get_datetime, get_time, now_datetime, to_tim
 
 from erpnext.manufacturing.doctype.workstation.workstation import Workstation
 
+from herdem_manufacturing import manufacturing_enabled
+
 # ---------------------------------------------------------------------------
 # Downtime Entry integration
 # ---------------------------------------------------------------------------
-# Only enabled on these sites (feature requested for erbend.herdem.com).
-DOWNTIME_ENTRY_SITES = {"erbend.herdem.com"}
+# Hangi sitelerde aktif oldugu tek yerde tanimlidir
+# (herdem_manufacturing/__init__.py -> manufacturing_enabled).
 
 # Durma Kodu (D01..Dxx) -> standard Downtime Entry "stop_reason" (reqd Select)
 STOP_REASON_MAP = {
@@ -54,7 +56,7 @@ STOP_REASON_MAP = {
 
 
 def _downtime_enabled():
-	return frappe.local.site in DOWNTIME_ENTRY_SITES
+	return manufacturing_enabled()
 
 
 def _downtime_ready():

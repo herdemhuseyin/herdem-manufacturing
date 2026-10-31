@@ -3,16 +3,18 @@
 #
 # Idempotent setup that runs after every migrate.
 #
-# The Downtime Entry feature is requested for erbend.herdem.com only, so we
-# create its Custom Fields / Dashboard / Workspace only there, and disable the
-# report on every other site.
+# The Downtime Entry feature is requested for erbend.herdem.com (and our 1:1
+# copy, erb.herdem.com) only, so we create its Custom Fields / Dashboard /
+# Workspace only there, and disable the reports on every other site. The site
+# check itself lives in herdem_manufacturing/__init__.py.
 
 import json
 
 import frappe
 from frappe.utils import cint
 
-DOWNTIME_SITE = "erbend.herdem.com"
+from herdem_manufacturing import manufacturing_enabled
+
 REPORT_NAME = "Durma Analizi"
 # İş merkezi verimliliği (OEE): aynı veri üzerine kurulu olduğu için Durma
 # Analizi ile birlikte yalnızca erbend'de etkinleştirilir.
@@ -368,7 +370,7 @@ DOWNTIME_REPORTS = [
 	{"report_name": TREND_REPORT_NAME, "ref_doctype": "Job Card"},
 	{"report_name": COMPONENTS_REPORT_NAME, "ref_doctype": "Job Card"},
 ]
-# after_migrate'de erbend dışındaki sitelerde pasifleştirilecek raporlar
+# after_migrate'de DOWNTIME_SITES disindaki sitelerde pasifleştirilecek raporlar
 MANAGED_REPORTS = [REPORT_NAME] + [spec["report_name"] for spec in DOWNTIME_REPORTS]
 
 REPORT_ROLES = ("System Manager", "Manufacturing Manager", "Manufacturing User")
@@ -469,7 +471,7 @@ OEE_NUMBER_CARDS = [
 
 
 def after_migrate():
-	if frappe.local.site == DOWNTIME_SITE:
+	if manufacturing_enabled():
 		ensure_downtime_custom_fields()
 		ensure_downtime_reports()
 		ensure_oee_dashboard()

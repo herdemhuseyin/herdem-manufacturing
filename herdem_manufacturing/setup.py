@@ -257,6 +257,162 @@ DURMA_KODU_NEW_CODES = [
 # oluşturulduğunda uygulanır; sonrasında yönetici alanı serbestçe değiştirir.
 DEACTIVATED_DURMA_KODLARI = {"D12"}
 
+# Sözlüğün tamamı: erbend'de UI ile büyütülmüştü; yeni siteler (kartek vb.)
+# yalnızca NEW_CODES ile değil tam sözlükle başlasın diye kaynak koda alındı.
+DURMA_KODU_MASTER = [
+	{"name": "D01:PERİYODİK BAKIM", "aciklama": "Planlı bakım — makine bakım ekibinde",
+	 "planli": 1, "vardiya_sonu": 0},
+	{"name": "D02:SIFIRLAMA/PROGRAMLAMA", "aciklama": "Tezgâh sıfırlama, yeni program hazırlama",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D03:MAKİNE ARIZA", "aciklama": "Makine arızalandı; bakım çağrıldı",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D04:MALZEME/SİPARİŞ YOK", "aciklama": "İşlenecek malzeme/sipariş elde değil",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D05:PERSONEL YOK", "aciklama": "Tezgâhta operatör yok",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D06:TAKIM/ELMAS DEĞİŞTİRME", "aciklama": "Aşınan takım/ucu ile değiştirme",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D07:TEMİZLİK", "aciklama": "Tezgâh ve çevre temizliği",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D08:ELEKTRİK KESİNTİSİ", "aciklama": "Elektrik kesintisi (fabrika/şebeke)",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D09:HAVA KESİNTİSİ", "aciklama": "Kompresör / basınçlı hava kesintisi",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D10:ÇAY/YEMEK MOLASI", "aciklama": "Planlı çay/yemek molası",
+	 "planli": 1, "vardiya_sonu": 0},
+	{"name": "D11:EĞİTİM TOPLANTI", "aciklama": "Planlı eğitim veya toplantı",
+	 "planli": 1, "vardiya_sonu": 0},
+	{"name": "D12:DİĞER SEBEPLER", "aciklama": "Kaldırıldı — lütfen geçerli bir neden seçin",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D13:HATALI İŞLEM", "aciklama": "Yanlış işlenen parçanın düzeltilmesi / tamiri",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D14:VARDİYA SONU", "aciklama": "Vardiya bitti; iş sonraki vardiyaya devredildi",
+	 "planli": 1, "vardiya_sonu": 1},
+	{"name": "D15:FASON PARÇA İŞLEME",
+	 "aciklama": "Dış atölyeye (fason) verilen parçanın işlenme süresi",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D16:REVİZYON PARÇA GELMESİ", "aciklama": "Revize parçanın gelmesi bekleniyor",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D17:ARA OPERASYON", "aciklama": "İki operasyon arasında ara işlem bekleme",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D18:TASARIM HATASI",
+	 "aciklama": "Tasarım hatası / proje revizyonu nedeniyle bekleme",
+	 "planli": 0, "vardiya_sonu": 0},
+	{"name": "D19:MALZEME HATASI", "aciklama": "Hatalı veya kusurlu malzeme nedeniyle durma",
+	 "planli": 0, "vardiya_sonu": 0},
+]
+
+# ---------------------------------------------------------------------------
+# erbend'de UI ile açılmış, kodda eksik kalan alanlar (durma kodu akışının
+# çalışması için şart): Downtime Entry.custom_durma_kodu olmadan Durma Analizi
+# ve Downtime otomasyonu üretime kapatılır. Yeni sitelerde de aynı şekilde
+# kurulur; mevcut sitelerde (erbend) alanlar var olduğu için no-op'tur.
+# ---------------------------------------------------------------------------
+UI_PARITY_FIELDS = {
+	"Downtime Entry": [
+		{
+			"fieldname": "custom_durma_kodu",
+			"label": "Durma Kodu",
+			"fieldtype": "Link",
+			"options": "Durma Kodu",
+			"reqd": 1,
+			"in_list_view": 1,
+			"insert_after": "stop_reason",
+		},
+		{
+			"fieldname": "custom_malzemeürünler",
+			"label": "Malzeme/Ürünler",
+			"fieldtype": "Link",
+			"options": "Item",
+			"insert_after": "custom_durma_kodu",
+		},
+		{
+			"fieldname": "custom_malzeme_adı",
+			"label": "Malzeme Adı",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"in_list_view": 1,
+			"fetch_from": "custom_malzemeürünler.item_name",
+			"insert_after": "custom_malzemeürünler",
+		},
+	],
+	"Job Card Time Log": [
+		{
+			"fieldname": "custom_çalışan_adı",
+			"label": "Çalışan Adı",
+			"fieldtype": "Data",
+			"fetch_from": "employee.employee_name",
+			"insert_after": "employee",
+		},
+		{
+			"fieldname": "aciklama_operasyon",
+			"label": "Açıklama Operasyon",
+			"fieldtype": "Data",
+			"insert_after": "operation",
+		},
+		{
+			"fieldname": "durma_nedeni",
+			"label": "Üretim/Duruş",
+			"fieldtype": "Select",
+			"options": "Üretim Bitirme\nDuruş",
+			"insert_after": "aciklama_operasyon",
+		},
+		{
+			"fieldname": "custom_table_durma_kodu",
+			"label": "Durma Kodu",
+			"fieldtype": "Link",
+			"options": "Durma Kodu",
+			"insert_after": "durma_nedeni",
+		},
+		# Eski sabit listeli alan: geçmiş time log'larda veri var; yeni akış
+		 # custom_table_durma_kodu Link'ini kullanır, bu yüzden gizli tutulur.
+		{
+			"fieldname": "durma_kodu",
+			"label": "Eski-Durma Kodu",
+			"fieldtype": "Select",
+			"hidden": 1,
+			"options": (
+				"D00: İŞ BİTİRME\nD01: PERİYODİK BAKIM\nD02: SIFIRLAMA/PROGRAMLAMA\n"
+				"D03: MAKİNA ARIZA\nD04: MALZEME/SİPARİŞ YOK\nD05: PERSONEL YOK\n"
+				"D06: TAKIM/ELMAS DEĞİŞTİRME\nD07: TEMİZLİK\nD08: ELEKTRİK KESİNTİSİ\n"
+				"D09: HAVA KESİNTİSİ\nD10: ÇAY/YEMEK MOLASI\nD11: EĞİTİM/TOPLANTI\n"
+				"D12: DİĞER SEBEPLER\nD13: HATALI İŞLEM\nD14: VARDİYA SONU\n"
+				"D15: MESAİ SONU\nD16: REVİZYON PARÇA GELMESİ\nD17: TASARIM HATASI\n"
+				"D18: MALZEME HATASI"
+			),
+			"insert_after": "to_time",
+		},
+	],
+	"Job Card": [
+		{
+			"fieldname": "ld_urun_kodu",
+			"label": "Ürün Kodu",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"in_list_view": 1,
+			"in_standard_filter": 1,
+			"fetch_from": "work_order.production_item",
+			"insert_after": "bom_no",
+		},
+		{
+			"fieldname": "ld_urun_adi",
+			"label": "Ürün Adı / Açıklama",
+			"fieldtype": "Data",
+			"read_only": 1,
+			"fetch_from": "work_order.item_name",
+			"insert_after": "ld_urun_kodu",
+		},
+	],
+}
+
+# Seriler erbend'deki ile aynı kalsın (URE-/ISE-/DT-); PS üzerinden, böylece
+# Custom Field sahipliği karışmaz.
+UI_PARITY_SERIES = {
+	"Work Order": "URE-.YY.-.",
+	"Job Card": "ISE-.YY.-.",
+	"Downtime Entry": "DT-.YY.-",
+}
+
 DOWNTIME_PLAN_FIELDS = [
 	{
 		"fieldname": "custom_planli_durus",
@@ -470,9 +626,53 @@ OEE_NUMBER_CARDS = [
 ]
 
 
+def ensure_durma_kodu_doctype():
+	"""Create the "Durma Kodu" master the downtime flow links to.
+
+	On erbend it was built in the UI (custom DocType, Stock module); new sites
+	joined via ``herdem_manufacturing_enabled`` have no DB to inherit it from,
+	so keep the definition here. Idempotent: existing DocType is left untouched.
+	"""
+	if frappe.db.exists("DocType", "Durma Kodu"):
+		return
+	doc = frappe.get_doc(
+		{
+			"doctype": "DocType",
+			"name": "Durma Kodu",
+			"module": "Stock",
+			"custom": 1,
+			"autoname": "field:durma_kodu",
+			"naming_rule": "By fieldname",
+			"track_changes": 1,
+			"search_fields": "durma_kodu, durma_kodu_aciklama",
+			"sort_field": "modified",
+			"sort_order": "DESC",
+			"fields": [
+				{
+					"fieldname": "durma_kodu",
+					"fieldtype": "Data",
+					"label": "Durma Kodu",
+					"unique": 1,
+					"in_list_view": 1,
+					"reqd": 1,
+				},
+				{
+					"fieldname": "durma_kodu_aciklama",
+					"fieldtype": "Data",
+					"label": "Durma Kodu Aciklama",
+					"in_list_view": 1,
+				},
+			],
+		}
+	)
+	doc.insert(ignore_permissions=True)
+
+
 def after_migrate():
 	if manufacturing_enabled():
+		ensure_durma_kodu_doctype()
 		ensure_downtime_custom_fields()
+		ensure_ui_parity_fields()
 		ensure_downtime_reports()
 		ensure_oee_dashboard()
 		ensure_downtime_dashboard()
@@ -572,6 +772,26 @@ def ensure_downtime_custom_fields():
 		cf.module = "Herdem Manufacturing"
 		cf.insert(ignore_permissions=True)
 		frappe.clear_cache(doctype="Downtime Entry")
+
+
+def ensure_ui_parity_fields():
+	"""erbend'de UI ile açılmış alanları koddan da kurar (idempotent).
+
+	Özellikle Downtime Entry.custom_durma_kodu olmadan Durma Analizi raporu ve
+	Plant Floor durma otomasyonu yeni sitelerde çalışmaz.
+	"""
+	for doctype, specs in UI_PARITY_FIELDS.items():
+		for spec in specs:
+			_ensure_custom_field(spec, doctype)
+	for doctype, series in UI_PARITY_SERIES.items():
+		_ensure_property_setter(doctype, "naming_series", "options", series, "Text")
+		_ensure_property_setter(doctype, "naming_series", "default", series, "Text")
+	# Eski neden alanı Durma Kodu ile değiştirildi; zorunlu olduğundan
+	# varsayılanıyla gizli kalır.
+	_ensure_property_setter("Downtime Entry", "stop_reason", "hidden", "1")
+	_ensure_property_setter("Downtime Entry", "stop_reason", "default", "Other", "Text")
+	for doctype in UI_PARITY_FIELDS:
+		frappe.clear_cache(doctype=doctype)
 
 
 # ---------------------------------------------------------------------------
@@ -715,7 +935,7 @@ def _ensure_durma_kodu_codes():
 	has_planli = meta.has_field("custom_planli")
 	has_shift_end = meta.has_field("custom_vardiya_sonu")
 
-	for spec in DURMA_KODU_NEW_CODES:
+	for spec in DURMA_KODU_MASTER + DURMA_KODU_NEW_CODES:
 		if frappe.db.exists("Durma Kodu", spec["name"]):
 			continue
 		doc = frappe.new_doc("Durma Kodu")
@@ -869,7 +1089,12 @@ def _ensure_item(item_code, item_group):
 	if frappe.get_meta("Item").has_field("aciklama"):
 		item.aciklama = item_code
 	item.insert(ignore_permissions=True)
-	return item.name
+	# Some sites run Stock Settings -> Item Code Series (e.g. kartek's "KT-#####"),
+	# which overrides the requested item_code at insert. Rename so the fixed
+	# codes the reports/BOms link to actually exist.
+	if item.name != item_code:
+		frappe.rename_doc("Item", item.name, item_code)
+	return item_code
 
 
 def _ensure_adhoc_bom(item_code):

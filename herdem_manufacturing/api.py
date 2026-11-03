@@ -1,60 +1,197 @@
 # Copyright (c) 2026, Herdem
 # License: GNU General Public License v3. See license.txt
 
+from datetime import timedelta
+
 import frappe
-from frappe.utils import get_link_to_form
+from frappe.utils import cint, flt, get_datetime, get_link_to_form
+
+# Fields shown on the Workstation dashboard. Kept in sync with ERPNext's own
+# `get_job_cards()` result, plus `project` / `item_name` which the Herdem
+# template prints in the card header.
+JOB_CARD_FIELDS = (
+	"name",
+	"production_item",
+	"work_order",
+	"operation",
+	"total_completed_qty",
+	"for_quantity",
+	"process_loss_qty",
+	"finished_good",
+	"transferred_qty",
+	"status",
+	"expected_start_date",
+	"expected_end_date",
+	"time_required",
+	"wip_warehouse",
+	"skip_material_transfer",
+	"backflush_from_wip_warehouse",
+	"is_paused",
+	"manufactured_qty",
+	"project",
+	"item_name",
+)
+
+# ERPNext's core `get_job_cards()` hardcodes `limit=10` and orders oldest
+# first, so a busy workstation (CF-01 ROTTLER had 22 open cards) silently
+# dropped newer Job Cards from the board, and its client-side search could not
+# find them either. The dashboard now reads the list itself with a much higher
+# ceiling and filters on the server. `limit=0` means "no limit".
+DEFAULT_JOB_CARD_LIMIT = 500
+MAX_JOB_CARD_LIMIT = 1000
+
+
+def _job_card_limit(limit):
+	if limit is None or limit == "":
+		return DEFAULT_JOB_CARD_LIMIT
+	limit = cint(limit)
+	if limit <= 0:
+		return None
+	return min(limit, MAX_JOB_CARD_LIMIT)
+
+
+def _job_card_search_terms(search):
+	if not search:
+		return []
+	return [term for term in str(search).lower().split() if term]
+
+
+def _job_card_haystack(row):
+	"""Lower-cased text a dashboard search term is matched against."""
+	return " ".join(
+		str(row.get(field) or "")
+		for field in (
+			"name",
+			"work_order",
+			"production_item",
+			"item_name",
+			"project",
+			"operation",
+			"parca",
+			"parca_item",
+		)
+	).lower()
 
 
 @frappe.whitelist()
-def get_job_cards(workstation):
-	"""Job cards for a workstation, enriched for display and search.
+def get_job_cards(workstation, search=None, limit=None):
+	"""Open Job Cards of a workstation, enriched for display and search.
 
-	Wraps erpnext's own `get_job_cards` so any upstream improvements are
-	inherited, and additionally provides:
+	Replaces ERPNext's `get_job_cards` for the Herdem dashboard so that:
 
-	* `item_name`  - product name of the Job Card / Work Order
-	* `project`    - Job Card project, falling back to the Work Order project
-	* `pdf_files`  - technical drawing (.pdf) attachments of the Job Card /
-	  Work Order / Item, shown on the Workstation dashboard
+	* every open Job Card is listed (core caps the result at 10),
+	* `search` filters on the server over Job Card / Work Order / product /
+	  project / operation, so cards outside the first page are still found,
+	* `item_name`, `project`, `pdf_files` and the downtime reason are added.
+
+	Every whitespace-separated term has to match at least one text field (AND
+	across terms, OR across fields), matching the previous client-side
+	behaviour. Filtering happens after `frappe.get_list()` so standard role /
+	user permissions still apply.
 	"""
+	if not frappe.has_permission("Job Card", "read"):
+		return []
+
 	from erpnext.manufacturing.doctype.workstation.workstation import (
-		get_job_cards as core_get_job_cards,
+		get_status_color,
+		get_time_logs,
 	)
 
 	from herdem_manufacturing.overrides.item_pdfs import get_pdf_files_batch
 
-	data = core_get_job_cards(workstation)
+	data = frappe.get_list(
+		"Job Card",
+		fields=list(JOB_CARD_FIELDS),
+		filters={
+			"workstation": workstation,
+			"is_subcontracted": 0,
+			"docstatus": ["<", 2],
+			"status": ["not in", ["Completed", "Stopped"]],
+		},
+		order_by="expected_start_date asc, expected_end_date asc",
+		limit_page_length=0,
+	)
+
+	limit = _job_card_limit(limit)
+
 	if not data:
-		return data
+		return []
 
 	names = [d.name for d in data]
-	jc_info = {
-		row["name"]: row
-		for row in frappe.get_all(
-			"Job Card",
-			filters={"name": ["in", names]},
-			fields=["name", "project", "item_name"],
-		)
-	}
 
 	work_orders = list({d.work_order for d in data if d.work_order})
 	wo_info = {}
 	if work_orders:
+		wo_fields = ["name", "project", "item_name", "production_item"]
+		# Ad-hoc ("Fason İşlem" / "Acil İşlem") orders carry the part that is
+		# actually being machined; it is shown on the card header instead of the
+		# generic pseudo-item ("ACİL İŞLEM").
+		wo_meta = frappe.get_meta("Work Order")
+		for field in ("custom_islem_tipi", "custom_parca", "custom_parca_item"):
+			if wo_meta.has_field(field):
+				wo_fields.append(field)
+
 		wo_info = {
 			row["name"]: row
 			for row in frappe.get_all(
 				"Work Order",
 				filters={"name": ["in", work_orders]},
-				fields=["name", "project", "item_name", "production_item"],
+				fields=wo_fields,
 			)
 		}
 
 	for d in data:
-		jc = jc_info.get(d.name) or {}
 		wo = wo_info.get(d.work_order) or {}
 
-		d["item_name"] = jc.get("item_name") or wo.get("item_name") or d.get("production_item")
-		d["project"] = jc.get("project") or wo.get("project")
+		d["item_name"] = d.get("item_name") or wo.get("item_name") or d.get("production_item")
+		d["project"] = d.get("project") or wo.get("project")
+
+		# Only real off-plan orders show the part name: the legacy field
+		# `custom_islem_tipi` is also set on ~57 planned Work Orders in the
+		# imported data, so keying on it alone would relabel normal jobs.
+		is_adhoc = wo.get("production_item") in ADHOC_JOB_ITEMS.values()
+		d["islem_tipi"] = (wo.get("custom_islem_tipi") or "") if is_adhoc else ""
+		d["parca"] = (wo.get("custom_parca") or "") if is_adhoc else ""
+		d["parca_item"] = (wo.get("custom_parca_item") or "") if is_adhoc else ""
+
+	# Search runs after the Work Order enrichment so the part code/name of an
+	# ad-hoc job (stored on the Work Order, not on the Job Card) is searchable.
+	terms = _job_card_search_terms(search)
+	if terms:
+		data = [d for d in data if all(term in _job_card_haystack(d) for term in terms)]
+	if not data:
+		return []
+
+	# Display fields that core `get_job_cards()` also sets.
+	time_logs = get_time_logs(names)
+	allow_excess_transfer = frappe.db.get_single_value(
+		"Manufacturing Settings", "job_card_excess_transfer"
+	)
+	user_employee = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
+
+	for d in data:
+		if d.get("status") == "Open":
+			d["status"] = "Not Started"
+
+		item_code = d.get("finished_good") or d.get("production_item")
+		d["fg_uom"] = (
+			frappe.get_cached_value("Item", item_code, "stock_uom") if item_code else None
+		)
+		d["status_colour"] = get_status_color(d.get("status"))
+		d["job_card_link"] = (
+			f'<a class="ellipsis" data-doctype="Job Card" data-name="{d.name}"'
+			f' href="/app/job-card/{d.name}" title="" data-original-title="{d.name}">{d.name}</a>'
+		)
+		d["operation_link"] = (
+			f'<a class="ellipsis" data-doctype="Operation" data-name="{d.operation}"'
+			f' href="/app/operation/{d.operation}" title="" data-original-title="{d.operation}">{d.operation}</a>'
+		)
+		d["work_order_link"] = get_link_to_form("Work Order", d.work_order)
+		d["time_logs"] = time_logs.get(d.name, [])
+		d["make_material_request"] = (
+			flt(d.get("for_quantity")) > flt(d.get("transferred_qty")) or bool(allow_excess_transfer)
+		)
+		d["user_employee"] = user_employee
 
 	pdf_map = get_pdf_files_batch(data)
 	for d in data:
@@ -72,10 +209,20 @@ def get_job_cards(workstation):
 			downtime = last_pause_map.get(d.name)
 		d["downtime"] = downtime
 
-	# Ordering: Work In Progress -> On Hold -> Open (then any other status);
-	# within each group the core ordering (expected_start_date,
-	# expected_end_date) is kept via Python's stable sort.
-	data.sort(key=lambda d: {"Work In Progress": 0, "On Hold": 1, "Open": 2}.get(d.get("status"), 3))
+	# Ordering: Work In Progress -> On Hold -> Not Started (then any other
+	# status); within each group the core ordering (expected_start_date,
+	# expected_end_date) is kept via Python's stable sort. get_job_cards()
+	# renames "Open" to "Not Started" for display, so both are listed.
+	data.sort(
+		key=lambda d: {"Work In Progress": 0, "On Hold": 1}.get(
+			d.get("status"), 2 if d.get("status") in ("Not Started", "Open") else 3
+		)
+	)
+
+	# Apply the (generous) safety ceiling only after the status ordering so an
+	# in-progress card is never cut off by a smaller page size.
+	if limit:
+		data = data[:limit]
 
 	return data
 
@@ -122,12 +269,14 @@ def _open_downtime_map(job_card_names):
 
 
 def _last_pause_map(job_card_names):
-	"""Last pause reason of each Job Card, from its own time logs.
+	"""Last pause reason **and Downtime Entry** of each Job Card.
 
-	Downtime Entries are closed when production resumes, so a Job Card that is
-	still ``On Hold`` may no longer have an open entry. The pause reason and
-	the operator's note are kept on the Job Card Time Log, and this is what the
-	Workstation card shows in that case.
+	Downtime Entries are closed when production resumes (or right away for a
+	shift-end code with automatic closing), so a Job Card that is still
+	``On Hold`` may no longer have an *open* entry. The pause reason and the
+	operator's note are kept on the Job Card Time Log, and the Downtime Entry ID
+	is recovered from the entry that was created at that pause, so the
+	Workstation card keeps showing the reference of the recorded stop.
 	"""
 	if not job_card_names:
 		return {}
@@ -145,13 +294,13 @@ def _last_pause_map(job_card_names):
 		order_by="parent asc, idx desc",
 	)
 
-	out = {}
+	pauses = {}
 	for row in rows:
 		# keep the most recent time log only; if it is not a pause, there is
 		# nothing to show for this Job Card
-		if row.parent in out:
+		if row.parent in pauses:
 			continue
-		out[row.parent] = None
+		pauses[row.parent] = None
 		if row.get("durma_nedeni") and row.get("durma_nedeni") != "Duruş":
 			continue
 
@@ -160,7 +309,7 @@ def _last_pause_map(job_card_names):
 		if not code and not remarks:
 			continue
 
-		out[row.parent] = {
+		pauses[row.parent] = {
 			"name": "",
 			"link": "",
 			"durma_kodu": code,
@@ -169,7 +318,76 @@ def _last_pause_map(job_card_names):
 			"from_time": str(row.get("to_time") or row.get("from_time") or ""),
 		}
 
-	return {name: entry for name, entry in out.items() if entry}
+	pauses = {name: entry for name, entry in pauses.items() if entry}
+	if not pauses:
+		return {}
+
+	downtime_names = _match_downtime_entries(pauses)
+	for job_card, downtime_name in downtime_names.items():
+		entry = pauses.get(job_card)
+		if entry and downtime_name:
+			entry["name"] = downtime_name
+			entry["link"] = get_link_to_form("Downtime Entry", downtime_name)
+
+	return pauses
+
+
+# A pause writes the Downtime Entry with ``from_time`` equal to the end of the
+# closing time log. A couple of minutes of tolerance covers entries that were
+# created/edited by hand afterwards.
+DOWNTIME_MATCH_TOLERANCE_MINUTES = 5
+
+
+def _match_downtime_entries(pauses):
+	"""Downtime Entry of each pause, matched by Job Card and pause time.
+
+	``pauses`` is the {job_card: {"from_time": ...}} mapping built by
+	``_last_pause_map``. Returns {job_card: downtime_entry_name}. Entries that
+	belong to the Job Card but were recorded at a very different time (a manual
+	entry, an older pause) are ignored instead of showing a wrong ID.
+	"""
+	if not frappe.db.exists("DocType", "Downtime Entry"):
+		return {}
+
+	meta = frappe.get_meta("Downtime Entry")
+	if not meta.has_field("custom_job_card"):
+		return {}
+
+	rows = frappe.get_all(
+		"Downtime Entry",
+		filters={
+			"custom_job_card": ["in", list(pauses.keys())],
+			"docstatus": ["<", 2],
+		},
+		fields=["name", "custom_job_card", "from_time"],
+		order_by="from_time desc",
+	)
+	if not rows:
+		return {}
+
+	# best candidate per Job Card: the entry closest to that pause time
+	out = {}
+	best_delta = {}
+	tolerance = timedelta(minutes=DOWNTIME_MATCH_TOLERANCE_MINUTES)
+	for row in rows:
+		entry = pauses.get(row.custom_job_card)
+		if not entry:
+			continue
+		try:
+			pause_at = get_datetime(entry["from_time"])
+			entry_at = get_datetime(row.from_time)
+		except Exception:
+			continue
+		delta = abs(entry_at - pause_at)
+		if delta > tolerance:
+			continue
+		if row.custom_job_card in best_delta and best_delta[row.custom_job_card] <= delta:
+			continue
+		best_delta[row.custom_job_card] = delta
+		out[row.custom_job_card] = row.name
+
+	return out
+
 
 
 # ---------------------------------------------------------------------------
@@ -764,10 +982,169 @@ ADHOC_JOB_ITEMS = {
 
 
 @frappe.whitelist()
+def get_adhoc_parca_items(*args, **kwargs):
+	"""Item options for the "Parça / İş" link of the ad-hoc dialog.
+
+	Frappe's link search calls a custom query with six POSITIONAL arguments::
+
+	    (doctype, txt, searchfield, start, page_len, filters)
+
+	plus keyword extras (`as_dict`, `reference_doctype`, `link_fieldname`, ...).
+	The parameters are unpacked from ``*args`` instead of being declared one by
+	one: a declared signature that does not match the caller raises
+	``TypeError: takes from 0 to 2 positional arguments but 6 were given`` and
+	breaks the whole link field. Accepting ``*args`` keeps the field working
+	whatever argument style the running Frappe build uses.
+
+	The return value must be a list of ``[value, description]`` pairs, which is
+	what Frappe's autosuggest expects from a custom query.
+
+	The two pseudo-items that *represent* off-plan work ("FASON İŞLEM",
+	"ACİL İŞLEM") and the BOM placeholder are excluded: the operator picks the
+	real part being machined.
+	"""
+	from herdem_manufacturing.setup import ADHOC_INPUT_ITEM
+
+	positional = ("doctype", "txt", "searchfield", "start", "page_len", "filters")
+	params = dict(zip(positional, args))
+	params.update({key: value for key, value in kwargs.items() if value is not None})
+
+	search_txt = str(params.get("txt") or "").strip()
+	start = cint(params.get("start"))
+	page_len = cint(params.get("page_len")) or 20
+
+	# `filters` arrives as a JSON string from the HTTP layer.
+	link_filters = params.get("filters")
+	if isinstance(link_filters, str) and link_filters.strip():
+		link_filters = frappe.parse_json(link_filters)
+	link_filters = link_filters if isinstance(link_filters, dict) else {}
+
+	excluded = list(ADHOC_JOB_ITEMS.values()) + [ADHOC_INPUT_ITEM]
+	filters = {"disabled": 0, "name": ["not in", excluded]}
+
+	# A caller-supplied `name` filter narrows the list further (still without
+	# ever leaking the pseudo-items).
+	if link_filters.get("name"):
+		filters["name"] = link_filters["name"]
+
+	or_filters = None
+	if search_txt:
+		or_filters = [
+			["Item", "name", "like", f"%{search_txt}%"],
+			["Item", "item_name", "like", f"%{search_txt}%"],
+		]
+
+	rows = frappe.get_list(
+		"Item",
+		filters=filters,
+		or_filters=or_filters,
+		fields=["name", "item_name"],
+		order_by="name asc",
+		limit_start=start,
+		limit_page_length=page_len,
+	)
+
+	return [[row["name"], row.get("item_name") or row["name"]] for row in rows]
+
+
+def _resolve_adhoc_parca(parca_item=None, parca=None):
+	"""Return ``(item_code, display_text)`` for the "Parça / İş" field.
+
+	The operator selects a real Item; the Work Order stores both the link and
+	the human readable "<kod> - <ad>" text that is shown on the Workstation
+	card. Old callers that only send the free-text `parca` keep working: if it
+	happens to be an Item code it is linked, otherwise the text is stored as-is.
+	"""
+	item_code = (parca_item or "").strip() or None
+	text = (parca or "").strip() or None
+
+	if not item_code and text and frappe.db.exists("Item", text):
+		item_code = text
+
+	if not item_code:
+		return None, text
+
+	if not frappe.db.exists("Item", item_code):
+		frappe.throw(frappe._("Parça / İş malzemesi bulunamadı: {0}").format(item_code))
+
+	item_name = frappe.db.get_value("Item", item_code, "item_name") or item_code
+	return item_code, f"{item_code} - {item_name}"
+
+
+# A repeated submit of the same dialog (double click, browser retry) must not
+# open a duplicate pair. The window is intentionally short: doing the same part
+# twice on the same machine a few minutes later is still allowed.
+ADHOC_DUPLICATE_WINDOW_MINUTES = 3
+
+
+def _find_recent_adhoc_job(workstation, islem_tipi, parca_item, parca_text, qty):
+	"""Return an existing identical ad-hoc job created moments ago, if any.
+
+	A Work Order + its Job Card are created together and the operator has to
+	press Start afterwards, so an untouched order that appeared in the last
+	few minutes for the exact same workstation / type / part / quantity is a
+	duplicate of the same click, not a second job.
+	"""
+	from frappe.utils import add_to_date, now_datetime
+
+	cutoff = add_to_date(now_datetime(), minutes=-ADHOC_DUPLICATE_WINDOW_MINUTES)
+
+	rows = frappe.get_all(
+		"Work Order",
+		filters={
+			"production_item": ADHOC_JOB_ITEMS.get(islem_tipi),
+			"docstatus": 1,
+			"creation": [">=", cutoff],
+			"status": ["not in", ["Completed", "Closed", "Stopped"]],
+		},
+		fields=["name", "qty", "custom_parca_item", "custom_parca", "custom_islem_tipi"],
+		order_by="creation desc",
+		limit=5,
+	)
+
+	for row in rows:
+		if (row.custom_parca_item or "") != (parca_item or ""):
+			continue
+		if (row.custom_parca or "") and (row.custom_parca or "") != (parca_text or ""):
+			continue
+		if row.custom_islem_tipi and row.custom_islem_tipi != islem_tipi:
+			continue
+		if flt(row.qty) != flt(qty):
+			continue
+
+		# Same workstation? The operation row holds it.
+		if not frappe.db.exists(
+			"Work Order Operation", {"parent": row.name, "workstation": workstation}
+		):
+			continue
+
+		job_card = frappe.db.get_value(
+			"Job Card",
+			{"work_order": row.name, "docstatus": ["<", 2]},
+			"name",
+			order_by="creation asc",
+		)
+		if not job_card:
+			continue
+
+		frappe.msgprint(
+			frappe._(
+				"Bu iş emri az önce oluşturulmuş: {0} / {1}. Aynı iş için ikinci bir "
+				"iş emri açılmadı."
+			).format(row.name, job_card),
+			title=frappe._("Zaten oluşturuldu"),
+			indicator="orange",
+		)
+		return {"work_order": row.name, "job_card": job_card, "duplicate": True}
+
+	return None
+
+
+@frappe.whitelist()
 def create_adhoc_job(
 	workstation,
 	islem_tipi,
-	parca,
+	parca=None,
 	qty=1,
 	operation=None,
 	musteri_tedarikci=None,
@@ -776,6 +1153,7 @@ def create_adhoc_job(
 	ilgili_is_emri=None,
 	aciklama=None,
 	isteyen=None,
+	parca_item=None,
 ):
 	"""Open a "Fason İşlem" / "Acil İşlem" Work Order + Job Card on a workstation.
 
@@ -810,6 +1188,23 @@ def create_adhoc_job(
 		or frappe.db.get_value("Company", {}, "name")
 	)
 
+	parca_item, parca_text = _resolve_adhoc_parca(parca_item=parca_item, parca=parca)
+	if not parca_text:
+		frappe.throw(msg("Parça / İş seçmelisiniz"))
+
+	# Idempotency guard: a double-clicked "Oluştur" (or a retried request) must
+	# not open a second identical Work Order + Job Card. Only a very recent,
+	# still untouched order for the same workstation/type/part is reused.
+	existing = _find_recent_adhoc_job(
+		workstation=workstation,
+		islem_tipi=islem_tipi,
+		parca_item=parca_item,
+		parca_text=parca_text,
+		qty=qty,
+	)
+	if existing:
+		return existing
+
 	wo = frappe.new_doc("Work Order")
 	wo.company = company
 	wo.production_item = item_code
@@ -820,7 +1215,8 @@ def create_adhoc_job(
 	meta = frappe.get_meta("Work Order")
 	for field, value in (
 		("custom_islem_tipi", islem_tipi),
-		("custom_parca", parca),
+		("custom_parca_item", parca_item),
+		("custom_parca", parca_text),
 		("custom_isteyen", isteyen),
 		("custom_musteri_tedarikci", musteri_tedarikci),
 		("custom_gelen_parca", gelen_parca),
@@ -855,3 +1251,137 @@ def create_adhoc_job(
 		job_card = jc.name
 
 	return {"work_order": wo.name, "job_card": job_card}
+
+
+# ---------------------------------------------------------------------------
+# Satınalma Siparişi onay bildirimi — WhatsApp (wa.me) köprüsü
+# ---------------------------------------------------------------------------
+# Meta WhatsApp Business hesabı olmadan, hazır metni WhatsApp uygulamasında
+# açan bir bağlantı üretir. Gönderimi kullanıcı kendisi tetikler.
+# Onay linki ERP'ye götürür; onay yine mustafa'nın kendi hesabıyla verilir.
+
+PO_APPROVER = "mustafa@erbend.com"
+
+
+def _site_url() -> str:
+	"""Dış bağlantılar için site adresi (her zaman https)."""
+	url = frappe.utils.get_url()
+	if url.startswith("http://") and not frappe.conf.get("developer_mode"):
+		url = "https://" + url[len("http://") :]
+	return url.rstrip("/")
+
+
+def _wa_number(user: str) -> str:
+	"""Kullanıcının cep numarasını wa.me biçimine çevirir (ülke kodlu, + yok)."""
+	mobile = frappe.db.get_value("User", user, "mobile_no")
+	if not mobile:
+		frappe.throw(
+			frappe._("{0} kullanıcısının cep telefonu numarası tanımlı değil.").format(user)
+		)
+	return "".join(ch for ch in str(mobile) if ch.isdigit())
+
+
+def _log_whatsapp_request(doc, to_user: str, number: str, bulk: bool = False) -> None:
+	"""Activity (zaman çizelgesi) kaydı: WhatsApp ile onay istendi.
+
+	Timeline'da görünür, kullanıcı + zaman damgası Frappe tarafından eklenir.
+	"""
+	user_fullname = frappe.utils.get_fullname(to_user)
+	try:
+		doc.add_comment(
+			comment_type="Info",
+			text=(
+				f"WhatsApp ile onay istendi → <b>{user_fullname}</b> "
+				f"(+{number}). "
+				+ ("Bekleyen siparişler özeti gönderildi." if bulk else "Sipariş onay bağlantısı gönderildi.")
+			),
+		)
+	except Exception:
+		# Activity kaydı başarısız olsa bile bağlantı üretimi durmasın.
+		frappe.log_error(
+			title="PO WhatsApp activity kaydı başarısız",
+			message=frappe.get_traceback(),
+		)
+
+
+@frappe.whitelist()
+def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
+	"""Onay bekleyen sipariş için wa.me bağlantısı ve mesaj metnini döndürür."""
+	doc = frappe.get_doc("Purchase Order", po_name)
+	doc.check_permission("read")
+
+	to_user = to_user or PO_APPROVER
+	number = _wa_number(to_user)
+
+	from urllib.parse import quote
+
+	link = f"{_site_url()}/app/purchase-order/{quote(doc.name)}"
+
+	currency = doc.get("currency") or ""
+	amount = frappe.utils.fmt_money(doc.get("grand_total") or 0, currency=currency, precision=2)
+
+	message = (
+		f"Merhaba, onayınızı bekleyen satınalma siparişi var.\n\n"
+		f"Sipariş: {doc.name}\n"
+		f"Tedarikçi: {doc.get('supplier_name') or doc.get('supplier') or '-'}\n"
+		f"Tarih: {frappe.utils.formatdate(doc.get('transaction_date'))}\n"
+		f"Tutar: {amount}\n\n"
+		f"Onaylamak için: {link}"
+	)
+
+	_log_whatsapp_request(doc, to_user, number)
+
+	return {
+		"url": f"https://wa.me/{number}?text={quote(message)}",
+		"number": number,
+		"message": message,
+		"to_user": to_user,
+	}
+
+
+@frappe.whitelist()
+def get_pending_po_whatsapp_link(to_user: str | None = None):
+	"""Onay bekleyen tüm siparişlerin özetini tek WhatsApp mesajı olarak hazırlar."""
+	frappe.has_permission("Purchase Order", "read", throw=True)
+
+	to_user = to_user or PO_APPROVER
+	number = _wa_number(to_user)
+
+	from urllib.parse import quote
+
+	rows = frappe.get_all(
+		"Purchase Order",
+		filters={"docstatus": 0, "workflow_state": "Taslak"},
+		fields=["name", "supplier_name", "grand_total", "currency", "transaction_date"],
+		order_by="transaction_date asc",
+		limit_page_length=50,
+	)
+
+	site_url = _site_url()
+	if not rows:
+		message = "Onay bekleyen satınalma siparişi yok."
+	else:
+		lines = [f"Onay bekleyen {len(rows)} satınalma siparişi:\n"]
+		for r in rows:
+			amount = frappe.utils.fmt_money(r.grand_total or 0, currency=r.currency or "", precision=2)
+			lines.append(f"• {r.name} — {r.supplier_name or '-'} — {amount}")
+		lines.append(f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state=Taslak")
+		message = "\n".join(lines)
+
+		# Her siparişin Activity'sine "WhatsApp ile onay istendi" kaydı düş.
+		for r in rows:
+			try:
+				po = frappe.get_doc("Purchase Order", r.name)
+				_log_whatsapp_request(po, to_user, number, bulk=True)
+			except Exception:
+				frappe.log_error(
+					title="PO WhatsApp toplu activity kaydı başarısız",
+					message=f"{r.name}\n{frappe.get_traceback()}",
+				)
+
+	return {
+		"url": f"https://wa.me/{number}?text={quote(message)}",
+		"number": number,
+		"message": message,
+		"count": len(rows),
+	}

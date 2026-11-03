@@ -37,6 +37,8 @@ frappe.ui.form.on("Purchase Order", {
 						]),
 						indicator: "green",
 					});
+					// Activity'ye düşen kaydı hemen göster.
+					if (frm.timeline) frm.timeline.refresh();
 				},
 			});
 		});

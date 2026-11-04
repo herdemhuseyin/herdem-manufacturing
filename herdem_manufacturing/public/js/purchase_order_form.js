@@ -38,7 +38,12 @@ frappe.ui.form.on("Purchase Order", {
 						indicator: "green",
 					});
 					// Activity'ye düşen kaydı hemen göster.
-					if (frm.timeline) frm.timeline.refresh();
+					setTimeout(() => {
+						if (frm.timeline) frm.timeline.refresh();
+						// Kaydedilmemiş değişiklik yoksa belgeyi tazele:
+						// zaman çizelgesi yeni Activity kaydını böyle kesin gösterir.
+						if (!frm.is_dirty()) frm.reload_doc();
+					}, 900);
 				},
 			});
 		});

@@ -47,6 +47,37 @@ def _adhoc_job_cards(work_order_name):
 
 
 class HerdemWorkOrder(WorkOrder):
+	def create_job_card(self):
+		"""Never create a second Job Card for an ad-hoc order.
+
+		ERPNext calls this from `on_submit` (and from the "Create Job Card"
+		dialog). For a normal order a second card can be legitimate (batch
+		splitting), but an off-plan order covers exactly one operation on one
+		machine, so an additional card is always a duplicate. If one already
+		exists the call is a no-op - and the caller is recorded in the Error Log
+		so a future report can be traced back to the actual code path.
+		"""
+		if is_adhoc_work_order(self):
+			existing = frappe.get_all(
+				"Job Card",
+				filters={"work_order": self.name, "docstatus": ["<", 2]},
+				pluck="name",
+			)
+			if existing:
+				import traceback
+
+				frappe.log_error(
+					title="Ad-hoc duplicate job card prevented",
+					message=(
+						f"Work Order {self.name} already has Job Card(s) {', '.join(existing)}.\n"
+						"Creation was skipped. Caller:\n"
+						+ "".join(traceback.format_stack()[-12:])
+					),
+				)
+				return
+
+		return super().create_job_card()
+
 	def get_status(self, status=None):
 		if not is_adhoc_work_order(self):
 			return super().get_status(status)
@@ -79,3 +110,34 @@ class HerdemWorkOrder(WorkOrder):
 			self.set("required_items", [])
 			return
 		return super().set_required_items(reset_only_qty)
+
+
+def block_duplicate_adhoc_job_card(doc, method=None):
+	"""`before_insert` guard for Job Cards created by hand (doc_events).
+
+	Starting / pausing a Job Card must never add a row. Whatever path tries it,
+	an off-plan Work Order keeps exactly one Job Card per operation.
+	"""
+	if doc.flags.get("herdem_allow_duplicate_adhoc"):
+		return
+
+	work_order = doc.get("work_order")
+	if not work_order:
+		return
+
+	production_item = frappe.db.get_value("Work Order", work_order, "production_item")
+	if production_item not in ADHOC_ITEM_CODES:
+		return
+
+	filters = {"work_order": work_order, "docstatus": ["<", 2]}
+	if doc.get("operation"):
+		filters["operation"] = doc.operation
+
+	duplicate = frappe.get_all("Job Card", filters=filters, pluck="name", limit=1)
+	if duplicate:
+		frappe.throw(
+			frappe._(
+				"Bu iş emri için zaten bir iş emri kartı var: {0}. Aynı iş için ikinci kart oluşturulamaz."
+			).format(duplicate[0]),
+			title=frappe._("Mükerrer iş emri kartı"),
+		)

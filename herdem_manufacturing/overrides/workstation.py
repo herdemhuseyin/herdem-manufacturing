@@ -73,6 +73,11 @@ def _map_stop_reason(durma_kodu):
 	return STOP_REASON_MAP.get(code, "Other")
 
 
+# Minimum number of characters of a pause explanation. The pause dialog prints
+# the same limit under the field (workstation_custom.js).
+MIN_DOWNTIME_EXPLANATION = 3
+
+
 def _validate_downtime_reason(durma_kodu, explanation):
 	"""Sunucu tarafı veri kalitesi kontrolü.
 
@@ -83,9 +88,13 @@ def _validate_downtime_reason(durma_kodu, explanation):
 	if not frappe.db.exists("DocType", "Durma Kodu"):
 		return
 
-	if not str(explanation or "").strip():
+	explanation = str(explanation or "").strip()
+	if len(explanation) < MIN_DOWNTIME_EXPLANATION:
 		frappe.throw(
-			_("Durma açıklaması zorunlu: duruşun nedenini kısaca yazın."),
+			_(
+				"Durma açıklaması zorunlu ve en az {0} karakter olmalı: "
+				"duruşun nedenini kısaca yazın."
+			).format(MIN_DOWNTIME_EXPLANATION),
 			title=_("Açıklama gerekli"),
 		)
 
@@ -250,6 +259,56 @@ def get_running_job_start(workstation):
 		return None, None
 
 	return logs[0].parent, get_datetime(logs[0].from_time)
+
+
+def _resolve_pause_time(complete_time, job_card_doc):
+	"""Validate the stop time chosen in the pause dialog.
+
+	The dialog defaults to "now" but the operator may correct it, so the value
+	must be honoured. A stop time in the future or at/before the start of the
+	open timer would create a wrong duration, therefore both are rejected with
+	a message the operator can act on.
+	"""
+	now = now_datetime()
+	if complete_time:
+		try:
+			pause_at = get_datetime(complete_time)
+		except Exception:
+			frappe.throw(
+				_("Geçersiz bitiş saati: {0}").format(complete_time),
+				title=_("Geçersiz saat"),
+			)
+	else:
+		pause_at = now
+
+	# Small tolerance for clock differences between the workstation PC and the
+	# server: a few seconds "in the future" is clamped to now instead of
+	# rejecting the pause.
+	if pause_at > now + timedelta(minutes=2):
+		frappe.throw(
+			_("Bitiş saati gelecekte olamaz."),
+			title=_("Geçersiz saat"),
+		)
+	if pause_at > now:
+		pause_at = now
+
+	open_log = None
+	for row in reversed(job_card_doc.get("time_logs") or []):
+		if row.get("from_time") and not row.get("to_time"):
+			open_log = row
+			break
+
+	if open_log and open_log.from_time:
+		start = get_datetime(open_log.from_time)
+		if pause_at <= start:
+			frappe.throw(
+				_("Bitiş saati işin başlangıcından ({0}) sonra olmalıdır.").format(
+					frappe.utils.format_datetime(start)
+				),
+				title=_("Geçersiz saat"),
+			)
+
+	return pause_at
 
 
 def _safe_to_time(to_time, from_time):
@@ -650,19 +709,27 @@ class HerdemWorkstation(Workstation):
 				self.total_working_hours += row.hours
 
 	@frappe.whitelist()
-	def pause_job(self, job_card, complete_time, status, completed_qty, durma_nedeni, durma_kodu, explanation):
-		"""Close the currently open time log of a Job Card and mark it paused."""
+	def pause_job(self, job_card, complete_time=None, status="On Hold", completed_qty=0, durma_nedeni="Duruş", durma_kodu=None, explanation=None):
+		"""Close the currently open time log of a Job Card and mark it paused.
+
+		The end time picked in the pause dialog is the moment the job stopped,
+		so it is used both for the time log and for the start of the downtime
+		entry. Before this the server always wrote "now", which ignored a
+		corrected stop time and made the downtime duration wrong.
+		"""
 		import json
 
 		from erpnext.manufacturing.doctype.job_card.job_card import make_time_log
 
+		explanation = str(explanation or "").strip()
 		_validate_downtime_reason(durma_kodu, explanation)
+
+		docJobCard = frappe.get_doc("Job Card", job_card)
+		pause_at = _resolve_pause_time(complete_time, docJobCard)
 
 		dctJobCardArgs = {
 			"job_card_id": job_card,
-			# NOTE: kept as-is (uses server time, ignores the `complete_time`
-			# argument sent by the client) to preserve existing behaviour.
-			"complete_time": now_datetime().strftime("%Y-%m-%d %H:%M:%S"),
+			"complete_time": pause_at.strftime("%Y-%m-%d %H:%M:%S"),
 			"status": status,
 			"completed_qty": completed_qty,
 		}
@@ -673,6 +740,14 @@ class HerdemWorkstation(Workstation):
 		docJobCard.time_logs[-1].custom_table_durma_kodu = durma_kodu
 		docJobCard.time_logs[-1].aciklama_operasyon = explanation
 		docJobCard.save()
+
+		# `make_time_log` ignores the `status` argument and derives the status
+		# from `is_paused`, so it must be set explicitly. Without this the flag
+		# stays 0, JobCard.set_status() keeps the card "Work In Progress" and
+		# the dashboard never offers Resume (it also left records with
+		# status "On Hold" but is_paused 0, which ERPNext cannot resume).
+		docJobCard.db_set("is_paused", 1)
+		docJobCard.set_status(update_status=True)
 
 		if _downtime_enabled():
 			_create_downtime_entry(self.name, job_card, durma_kodu, explanation, docJobCard)
@@ -698,6 +773,11 @@ class HerdemWorkstation(Workstation):
 		make_time_log(json.dumps(dctJobCardArgs, default=str))
 
 		docJobCard = frappe.get_doc("Job Card", job_card)
+
+		# Clear the pause flag as well; otherwise set_status() keeps returning
+		# "On Hold" and the card can never leave the paused state.
+		docJobCard.db_set("is_paused", 0)
+		docJobCard.set_status(update_status=True)
 
 		if _downtime_enabled():
 			_complete_downtime_entry(job_card, from_time, employee, workstation=self.name)

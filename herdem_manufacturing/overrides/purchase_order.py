@@ -7,23 +7,42 @@ acil durum istisnasıdır ve her istisna Error Log'a yazılır.
 Frappe'nin workflow kontrolü, durum değişmeden yapılan doğrudan submit'i
 engellemez (validate_workflow current_state == next_state olduğunda geçiş
 kontrolü yapmaz). Bu yüzden workflow'a ek olarak bu sunucu tarafı kapı gerekir.
+
+Revizyon: onaylanmış (gönderilmiş) bir siparişte tedarikçi kaynaklı bir sorun
+çıkarsa satın alma ekibi tek adımda eski siparişi iptal edip, `amended_from`
+bağıyla yeni bir taslak oluşturur. Yeni sipariş normal ONAY döngüsüne girer.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
+from frappe.utils import flt, fmt_money, formatdate, now_datetime
 
 APPROVER = "mustafa@erbend.com"
 ADMIN = "Administrator"
 AUTHORIZED_USERS = {APPROVER, ADMIN}
 
 # Bu durumlara geçiş yalnızca yetkili onaycı ile yapılabilir.
-PROTECTED_STATES = {"Onaylandı", "İptal Edildi"}
+PROTECTED_STATES = {"Onaylandı", "İptal Edildi", "Kapatıldı"}
 DRAFT_STATE = "Taslak"
+APPROVED_STATE = "Onaylandı"
+
+# Revizyon akışında (tek adımda iptal + yeni taslak) before_cancel kapısını
+# yalnızca bu bayrak açıkken geçiriyoruz. Bayrak istemciden set edilemez;
+# yalnızca aşağıdaki whitelisted `create_revision` fonksiyonu açar.
+REVISION_FLAG = "po_revision_source"
+
+REVISION_FIELDS = (
+	"custom_po_revizyon_notu",
+	"custom_po_revizyon_yeni",
+)
 
 
 def _is_authorized() -> bool:
 	return frappe.session.user in AUTHORIZED_USERS
+
+
+def _revision_in_progress(doc) -> bool:
+	return frappe.flags.get(REVISION_FLAG) == doc.name
 
 
 def _log_attempt(action: str, doc) -> None:
@@ -41,9 +60,22 @@ def _log_attempt(action: str, doc) -> None:
 
 def validate_purchase_order(doc, method=None):
 	"""Yeni/amended belgeler Taslak'ta başlar; durum değişimini yetkiye bağlar."""
-	# Amend edilen sipariş onaylı durumu miras almasın.
-	if doc.is_new() and doc.get("workflow_state") in PROTECTED_STATES:
-		doc.workflow_state = DRAFT_STATE
+	# Amend/revizyon edilen sipariş onaylı durumu ve onay damgasını miras almasın.
+	if doc.is_new():
+		if doc.get("amended_from"):
+			_clear_revision_copy(doc)
+			# Revizyon akışı gerekçeyi kendisi yazar; elle "Amend" edilen
+			# belgeye eski gerekçe kopyalanmasın.
+			if not doc.flags.get("po_revision_copy") and doc.meta.has_field(
+				"custom_po_revizyon_notu"
+			):
+				doc.set("custom_po_revizyon_notu", None)
+		if doc.get("workflow_state") in PROTECTED_STATES:
+			doc.workflow_state = DRAFT_STATE
+
+	# "Kapatıldı" durumundan yeniden açılan sipariş ERPNext'te de taslağa dönsün.
+	if doc.get("workflow_state") == DRAFT_STATE and doc.docstatus == 0 and doc.get("status") == "Closed":
+		doc.status = "Draft"
 
 	if not doc.is_new():
 		previous_state = frappe.db.get_value("Purchase Order", doc.name, "workflow_state")
@@ -60,6 +92,30 @@ def validate_purchase_order(doc, method=None):
 
 	# Onay damgası (denetim izi).
 	_stamp_approval(doc)
+
+
+def _clear_revision_copy(doc):
+	"""Amend edilen belgeye kopyalanan onay/revizyon izlerini temizle."""
+	for fieldname in ("custom_po_onaylayan", "custom_po_onay_tarihi", "custom_po_revizyon_yeni"):
+		if doc.meta.has_field(fieldname):
+			doc.set(fieldname, None)
+
+	# Kopyalanan tüketim/fatura sayaçları yeni taslakta sıfırdan başlasın.
+	for fieldname, value in (
+		("per_received", 0),
+		("per_billed", 0),
+		("advance_paid", 0),
+		("billing_status", "Not Billed"),
+		("status", "Draft"),
+	):
+		if doc.meta.has_field(fieldname):
+			doc.set(fieldname, value)
+
+	item_meta = frappe.get_meta("Purchase Order Item")
+	for item in doc.get("items") or []:
+		for fieldname in ("received_qty", "billed_amt", "returned_qty", "delivered_qty", "ordered_qty"):
+			if item_meta.has_field(fieldname):
+				item.set(fieldname, 0)
 
 
 def _stamp_approval(doc):
@@ -79,13 +135,15 @@ def before_submit_purchase_order(doc, method=None):
 		)
 
 	# Yetkili kişi workflow butonu yerine doğrudan submit ederse de onay sayılır.
-	if doc.get("workflow_state") == DRAFT_STATE:
+	if doc.get("workflow_state") != "Onaylandı":
 		doc.workflow_state = "Onaylandı"
 	_stamp_approval(doc)
 
 
 def before_cancel_purchase_order(doc, method=None):
-	if not _is_authorized():
+	# Revizyon akışı satın alma kullanıcısına bu sipariş için iptal izni verir;
+	# izin yalnızca `create_revision` içinde, tek transaction boyunca açıktır.
+	if not _is_authorized() and not _revision_in_progress(doc):
 		_log_attempt("cancel", doc)
 		frappe.throw(
 			_("Satınalma siparişini yalnızca {0} iptal edebilir.").format(APPROVER),
@@ -95,3 +153,253 @@ def before_cancel_purchase_order(doc, method=None):
 	# Doğrudan "İptal" kullanıldığında da durum rozeti tutarlı kalsın.
 	if doc.get("workflow_state") != "İptal Edildi":
 		doc.workflow_state = "İptal Edildi"
+
+
+# ---------------------------------------------------------------------------
+# Onaylanmış siparişte "Ürünleri Güncelle" kapatma
+# ---------------------------------------------------------------------------
+
+
+def onload_purchase_order(doc, method=None):
+	"""Onaylanmış siparişte ürün güncellemeyi kapat; revizyon bilgisini gönder."""
+	if doc.docstatus == 1 and doc.get("workflow_state") == APPROVED_STATE:
+		doc.set_onload("can_update_items", False)
+
+	if doc.get("amended_from"):
+		doc.set_onload("revision_info", get_revision_info(doc))
+
+	if doc.get("custom_po_revizyon_yeni"):
+		doc.set_onload(
+			"revision_target",
+			frappe.db.get_value(
+				"Purchase Order",
+				doc.custom_po_revizyon_yeni,
+				["name", "workflow_state", "docstatus", "grand_total", "currency"],
+				as_dict=True,
+			),
+		)
+
+
+def update_child_qty_rate(
+	parent_doctype: str, trans_items: str, parent_doctype_name: str, child_docname: str = "items"
+):
+	"""ERPNext'in `update_child_qty_rate` metodunun onay kapılı sarmalayıcısı.
+
+	Onaylanmış bir satınalma siparişinde ürün/miktar/fiyat değiştirilemez;
+	bunun yerine "Revize Sipariş" akışı kullanılmalıdır.
+	"""
+	if parent_doctype == "Purchase Order" and parent_doctype_name:
+		state = frappe.db.get_value(
+			"Purchase Order", parent_doctype_name, ["docstatus", "workflow_state"], as_dict=True
+		)
+		if state and state.docstatus == 1 and state.workflow_state == APPROVED_STATE:
+			_log_attempt("update items", frappe._dict(name=parent_doctype_name))
+			frappe.throw(
+				_(
+					"Onaylanmış satınalma siparişinde ürünler güncellenemez. "
+					"Değişiklik için siparişi revize edin."
+				),
+				frappe.PermissionError,
+			)
+
+	from erpnext.controllers.accounts_controller import update_child_qty_rate as _update
+
+	return _update(parent_doctype, trans_items, parent_doctype_name, child_docname)
+
+
+# ---------------------------------------------------------------------------
+# Revizyon: iptal + yeni taslak (tek adım)
+# ---------------------------------------------------------------------------
+
+
+@frappe.whitelist()
+def create_revision(po_name: str, reason: str | None = None):
+	"""Onaylanmış siparişi iptal eder ve bağlantılı yeni bir taslak oluşturur.
+
+	- Eski sipariş `İptal Edildi` olur.
+	- Yeni sipariş `amended_from` ile eski siparişe bağlanır ve `Taslak` başlar.
+	- Yeni sipariş normal onay döngüsüne girer (yalnızca mustafa onaylar).
+	"""
+	reason = (reason or "").strip()
+	if not reason:
+		frappe.throw(_("Revizyon gerekçesi zorunludur."))
+
+	source = frappe.get_doc("Purchase Order", po_name)
+	source.check_permission("read")
+	source.check_permission("create")
+	source.check_permission("cancel")
+
+	_validate_revision_eligibility(source)
+
+	# Kopyayı iptalden önce al: iptal, belge üzerindeki iş değerlerini değiştirir.
+	new_doc = frappe.copy_doc(source, ignore_no_copy=True)
+	new_doc.amended_from = source.name
+	new_doc.workflow_state = DRAFT_STATE
+	new_doc.status = "Draft"
+	new_doc.docstatus = 0
+	_clear_revision_copy(new_doc)
+	if new_doc.meta.has_field("custom_po_revizyon_notu"):
+		new_doc.custom_po_revizyon_notu = reason
+	new_doc.flags.po_revision_copy = True
+
+	frappe.flags[REVISION_FLAG] = source.name
+	try:
+		source.cancel()
+	finally:
+		frappe.flags.pop(REVISION_FLAG, None)
+
+	new_doc.flags.ignore_permissions = False
+	new_doc.insert()
+
+	source.db_set("custom_po_revizyon_yeni", new_doc.name, update_modified=False)
+
+	source.add_comment(
+		comment_type="Info",
+		text=(
+			f"Revize edildi → <b>{new_doc.name}</b>. Eski sipariş iptal edildi, "
+			f"yeni sipariş onay döngüsüne girdi."
+			f"<br>Gerekçe: {frappe.utils.escape_html(reason)}"
+		),
+	)
+	new_doc.add_comment(
+		comment_type="Info",
+		text=(
+			f"<b>{source.name}</b> numaralı iptal edilen siparişin revizyonudur. "
+			f"Onay döngüsüne girdi."
+			f"<br>Gerekçe: {frappe.utils.escape_html(reason)}"
+		),
+	)
+
+	return {"name": new_doc.name, "source": source.name}
+
+
+def _validate_revision_eligibility(doc) -> None:
+	if doc.docstatus != 1:
+		frappe.throw(_("Yalnızca onaylanmış (gönderilmiş) siparişler revize edilebilir."))
+	if doc.get("workflow_state") != APPROVED_STATE:
+		frappe.throw(
+			_("Yalnızca durumu '{0}' olan siparişler revize edilebilir.").format(APPROVED_STATE)
+		)
+
+	if (
+		flt(doc.get("per_received")) > 0
+		or flt(doc.get("per_billed")) > 0
+		or flt(doc.get("advance_paid")) > 0
+	):
+		frappe.throw(
+			_(
+				"Teslimat, fatura veya avans hareketi bulunan sipariş revize edilemez. "
+				"Lütfen ilgili belgeleri iptal ettikten sonra tekrar deneyin."
+			)
+		)
+
+	linked = [
+		("Purchase Receipt Item", "purchase_order", _("Satınalma İrsaliyesi")),
+		("Purchase Invoice Item", "purchase_order", _("Satınalma Faturası")),
+	]
+	for doctype, fieldname, label in linked:
+		if frappe.db.exists(doctype, {fieldname: doc.name, "docstatus": ["<", 2]}):
+			frappe.throw(
+				_(
+					"{0} bağlantısı bulunan sipariş revize edilemez. "
+					"Lütfen ilgili belgeyi iptal ettikten sonra tekrar deneyin."
+				).format(label)
+			)
+
+	if doc.get("is_subcontracted") and frappe.db.exists(
+		"Subcontracting Order", {"purchase_order": doc.name, "docstatus": ["<", 2]}
+	):
+		frappe.throw(
+			_(
+				"Fason üretim emri bağlantısı bulunan sipariş revize edilemez. "
+				"Lütfen ilgili belgeyi iptal ettikten sonra tekrar deneyin."
+			)
+		)
+
+
+# ---------------------------------------------------------------------------
+# Revizyon bilgisi / değişiklik özeti (onay e-postası ve WhatsApp için)
+# ---------------------------------------------------------------------------
+
+
+def get_revision_info(doc):
+	"""Revizyon siparişi için kaynak sipariş bilgisi ve değişiklik özeti."""
+	if not doc.get("amended_from"):
+		return None
+
+	source = frappe.db.get_value(
+		"Purchase Order",
+		doc.amended_from,
+		[
+			"name",
+			"supplier",
+			"supplier_name",
+			"transaction_date",
+			"grand_total",
+			"currency",
+			"workflow_state",
+		],
+		as_dict=True,
+	)
+	if not source:
+		return None
+
+	return {
+		"source": source.name,
+		"supplier": source.supplier_name or source.supplier or "",
+		"date": formatdate(source.transaction_date) if source.transaction_date else "",
+		"total": fmt_money(source.grand_total or 0, currency=source.currency or "", precision=2),
+		"reason": doc.get("custom_po_revizyon_notu") or "",
+		"changes": _describe_changes(source.name, doc),
+	}
+
+
+def _describe_changes(source_name: str, doc) -> list[str]:
+	"""Eski ve yeni sipariş satırlarını karşılaştırıp kısa bir fark listesi üretir."""
+	old_rows = frappe.get_all(
+		"Purchase Order Item",
+		filters={"parent": source_name, "parenttype": "Purchase Order"},
+		fields=["item_code", "item_name", "qty", "uom", "amount"],
+	)
+	new_rows = list(doc.get("items") or [])
+
+	def _totals(rows):
+		totals = {}
+		for row in rows:
+			code = row.get("item_code") if isinstance(row, dict) else row.item_code
+			if not code:
+				continue
+			entry = totals.setdefault(
+				code,
+				{
+					"qty": 0.0,
+					"amount": 0.0,
+					"uom": (row.get("uom") if isinstance(row, dict) else row.uom) or "",
+					"item_name": (row.get("item_name") if isinstance(row, dict) else row.item_name) or "",
+				},
+			)
+			entry["qty"] += flt(row.get("qty") if isinstance(row, dict) else row.qty)
+			entry["amount"] += flt(row.get("amount") if isinstance(row, dict) else row.amount)
+		return totals
+
+	old, new = _totals(old_rows), _totals(new_rows)
+	changes = []
+
+	for code, row in new.items():
+		if code not in old:
+			changes.append(f"Eklendi: {code} — {row['qty']:g} {row['uom']}".strip())
+	for code, row in old.items():
+		if code not in new:
+			changes.append(f"Çıkarıldı: {code} — {row['qty']:g} {row['uom']}".strip())
+	for code, row in new.items():
+		if code not in old:
+			continue
+		before = old[code]
+		if flt(before["qty"]) != flt(row["qty"]):
+			changes.append(f"{code}: {before['qty']:g} → {row['qty']:g} {row['uom']}".strip())
+		elif flt(before["amount"]) != flt(row["amount"]):
+			changes.append(
+				f"{code}: tutar {flt(before['amount']):,.2f} → {flt(row['amount']):,.2f}"
+			)
+
+	return changes

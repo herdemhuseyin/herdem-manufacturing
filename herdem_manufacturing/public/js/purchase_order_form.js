@@ -1,4 +1,7 @@
-// Satınalma Siparişi formu: taslak siparişi onaycıya WhatsApp ile gönder.
+// Satınalma Siparişi formu:
+//  - Taslak siparişi onaycıya WhatsApp ile gönder.
+//  - Onaylanmış siparişte "Ürünleri Güncelle"yi gösterme.
+//  - Onaylanmış siparişi tek adımda revize et (eski iptal + bağlantılı yeni taslak).
 // Meta hesabı gerektirmez; wa.me bağlantısı açar, gönderimi kullanıcı yapar.
 frappe.ui.form.on("Purchase Order", {
 	refresh(frm) {
@@ -20,6 +23,21 @@ frappe.ui.form.on("Purchase Order", {
 		}
 
 		if (!frm.doc.name || frm.is_new()) return;
+
+		// Onaylanmış siparişte ürün güncelleme kapalı (sunucu da engelliyor).
+		if (frm.doc.docstatus === 1 && frm.doc.workflow_state === "Onaylandı") {
+			["Update Items", "Ürünleri Güncelle"].forEach((label) => {
+				frm.remove_custom_button(label);
+			});
+		}
+
+		render_revision_info(frm);
+
+		if (frm.doc.docstatus === 1 && frm.doc.workflow_state === "Onaylandı") {
+			add_revision_button(frm);
+			return;
+		}
+
 		if (frm.doc.docstatus !== 0) return;
 
 		frm.add_custom_button(__("WhatsApp ile Gönder"), () => {
@@ -48,4 +66,112 @@ frappe.ui.form.on("Purchase Order", {
 			});
 		});
 	},
+
 });
+
+function add_revision_button(frm) {
+	if (!frm.perm[0] || !frm.perm[0].create || !frm.perm[0].cancel) return;
+
+	// Teslimat/fatura/avans başlamış siparişler revize edilemez (sunucu da
+	// aynı kontrolü yapar). Butonu boş yere göstermeyelim.
+	if (
+		flt(frm.doc.per_received) > 0 ||
+		flt(frm.doc.per_billed) > 0 ||
+		flt(frm.doc.advance_paid) > 0
+	) {
+		return;
+	}
+
+	frm.add_custom_button(__("Revize Sipariş"), () => {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Siparişi Revize Et"),
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "info",
+					options: `<div class="text-muted">
+						<p>${__(
+							"{0} numaralı sipariş iptal edilecek ve bilgileri kopyalanarak bağlantılı yeni bir taslak oluşturulacak.",
+							[`<b>${frappe.utils.escape_html(frm.doc.name)}</b>`]
+						)}</p>
+						<p>${__(
+							"Yeni sipariş, mustafa@erbend.com onayından geçmeden tedarikçiye gönderilemez."
+						)}</p>
+					</div>`,
+				},
+				{
+					fieldname: "reason",
+					fieldtype: "Small Text",
+					label: __("Revizyon Gerekçesi"),
+					reqd: 1,
+					description: __(
+						"Örn. tedarikçi fiyat/termin değişikliği, yanlış ürün veya miktar."
+					),
+				},
+			],
+			primary_action_label: __("İptal Et ve Yeni Sipariş Oluştur"),
+			primary_action(values) {
+				dialog.hide();
+				frappe.call({
+					method: "herdem_manufacturing.overrides.purchase_order.create_revision",
+					args: { po_name: frm.doc.name, reason: values.reason },
+					freeze: true,
+					freeze_message: __("Eski sipariş iptal ediliyor, yeni sipariş hazırlanıyor..."),
+					callback: (r) => {
+						if (!r.message) return;
+						frappe.show_alert({
+							message: __("Yeni sipariş oluşturuldu: {0}", [r.message.name]),
+							indicator: "green",
+						});
+						frappe.set_route("Form", "Purchase Order", r.message.name);
+					},
+				});
+			},
+		});
+		dialog.show();
+	});
+}
+
+function render_revision_info(frm) {
+	const onload = frm.doc.__onload || {};
+
+	// Yeni sipariş: iptal edilen kaynak siparişin bilgileri ve fark özeti.
+	const info = onload.revision_info;
+	if (info) {
+		let html =
+			`<b>${__("Revizyon")}:</b> ` +
+			__(
+				"Bu sipariş, iptal edilen {0} numaralı siparişin yerine oluşturuldu.",
+				[
+					`<a href="/app/purchase-order/${encodeURIComponent(info.source)}" target="_blank">${frappe.utils.escape_html(
+						info.source
+					)}</a>`,
+				]
+			);
+		if (info.reason) {
+			html += `<br><b>${__("Gerekçe")}:</b> ${frappe.utils.escape_html(info.reason)}`;
+		}
+		if (info.changes && info.changes.length) {
+			const changes = info.changes
+				.slice(0, 10)
+				.map((change) => `<li>${frappe.utils.escape_html(change)}</li>`)
+				.join("");
+			html += `<br><b>${__("Değişiklikler")}:</b><ul class="mb-0">${changes}</ul>`;
+		}
+		frm.set_intro(html, "orange");
+		return;
+	}
+
+	// İptal edilmiş eski sipariş: yerine oluşturulan yeni sipariş bağlantısı.
+	const target = onload.revision_target;
+	if (target && target.name) {
+		frm.set_intro(
+			__("Bu sipariş revize edildi → {0}", [
+				`<a href="/app/purchase-order/${encodeURIComponent(target.name)}" target="_blank">${frappe.utils.escape_html(
+					target.name
+				)}</a>`,
+			]),
+			"blue"
+		);
+	}
+}

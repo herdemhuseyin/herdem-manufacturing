@@ -67,10 +67,19 @@ ADHOC_WO_FIELDS = [
 		"in_standard_filter": 1,
 	},
 	{
+		"fieldname": "custom_parca_item",
+		"label": "Parça / İş (Malzeme)",
+		"fieldtype": "Link",
+		"options": "Item",
+		"insert_after": "custom_islem_tipi",
+	},
+	{
 		"fieldname": "custom_parca",
 		"label": "Parça / İş",
 		"fieldtype": "Data",
-		"insert_after": "custom_islem_tipi",
+		"insert_after": "custom_parca_item",
+		"read_only": 1,
+		"description": "custom_parca_item seçilince '<ürün kodu> - <ürün adı>' olarak otomatik yazılır.",
 	},
 	{
 		"fieldname": "custom_isteyen",
@@ -673,6 +682,7 @@ def after_migrate():
 		ensure_durma_kodu_doctype()
 		ensure_downtime_custom_fields()
 		ensure_ui_parity_fields()
+		ensure_po_revision_fields()
 		ensure_downtime_reports()
 		ensure_oee_dashboard()
 		ensure_downtime_dashboard()
@@ -792,6 +802,53 @@ def ensure_ui_parity_fields():
 	_ensure_property_setter("Downtime Entry", "stop_reason", "default", "Other", "Text")
 	for doctype in UI_PARITY_FIELDS:
 		frappe.clear_cache(doctype=doctype)
+
+
+# ---------------------------------------------------------------------------
+# Satınalma siparişi revizyon alanları (idempotent)
+# ---------------------------------------------------------------------------
+
+# Revizyon akışı yalnızca Purchase Order onay workflow'u kurulu sitelerde
+# anlamlıdır (erb.herdem.com). Diğer sitelere alan eklemeyiz.
+PO_REVISION_FIELDS = [
+	{
+		"fieldname": "custom_po_revizyon_notu",
+		"label": "Revizyon Gerekçesi",
+		"fieldtype": "Small Text",
+		"insert_after": "custom_po_onay_tarihi",
+		"read_only": 1,
+		"no_copy": 1,
+		"print_hide": 1,
+	},
+	{
+		"fieldname": "custom_po_revizyon_yeni",
+		"label": "Revizyon Siparişi",
+		"fieldtype": "Link",
+		"options": "Purchase Order",
+		"insert_after": "custom_po_revizyon_notu",
+		"read_only": 1,
+		"no_copy": 1,
+		"print_hide": 1,
+		"description": "Bu sipariş revize edildiyse yerine oluşturulan yeni sipariş.",
+	},
+]
+
+
+def ensure_po_revision_fields():
+	"""Revizyon gerekçesi ve eski→yeni sipariş bağlantısı alanlarını kurar."""
+	if not frappe.db.exists("Workflow", {"document_type": "Purchase Order", "is_active": 1}):
+		return
+
+	if not frappe.db.exists(
+		"Custom Field", {"dt": "Purchase Order", "fieldname": "custom_po_onay_tarihi"}
+	):
+		return
+
+	changed = False
+	for spec in PO_REVISION_FIELDS:
+		changed = _ensure_custom_field(spec, "Purchase Order") or changed
+	if changed:
+		frappe.clear_cache(doctype="Purchase Order")
 
 
 # ---------------------------------------------------------------------------
@@ -1130,14 +1187,74 @@ def _ensure_adhoc_bom(item_code):
 
 def _ensure_adhoc_wo_fields():
 	for spec in ADHOC_WO_FIELDS:
-		if frappe.db.exists("Custom Field", {"dt": "Work Order", "fieldname": spec["fieldname"]}):
+		name = frappe.db.exists("Custom Field", {"dt": "Work Order", "fieldname": spec["fieldname"]})
+		if name:
+			# Metadata-only properties can be synced safely; the column already
+			# exists, so no DDL is involved. Field order is synced too because
+			# older installs placed "Parça / İş" before "İşlem Tipi".
+			updates = {
+				key: spec[key]
+				for key in ("label", "fieldtype", "options", "read_only", "insert_after", "description")
+				if key in spec
+			}
+			cf = frappe.get_doc("Custom Field", name)
+			changed = False
+			for key, value in updates.items():
+				if (cf.get(key) or None) != (value or None):
+					cf.set(key, value)
+					changed = True
+			if changed:
+				cf.flags.ignore_validate = True
+				cf.save(ignore_permissions=True)
 			continue
+
 		cf = frappe.new_doc("Custom Field")
 		cf.update(spec)
 		cf.dt = "Work Order"
 		cf.module = "Herdem Manufacturing"
 		cf.insert(ignore_permissions=True)
 	frappe.clear_cache(doctype="Work Order")
+	_ensure_adhoc_field_order()
+
+
+def _ensure_adhoc_field_order():
+	"""Keep "İşlem Tipi → Parça / İş (Malzeme) → Parça / İş" in that order.
+
+	Work Order has a `field_order` Property Setter. Once it exists, Frappe
+	places fields in exactly that sequence, so a Custom Field added later
+	(`custom_parca_item`) would land at the end of the form instead of next to
+	the other ad-hoc fields.
+	"""
+	import json
+
+	name = frappe.db.get_value(
+		"Property Setter",
+		{"doc_type": "Work Order", "property": "field_order"},
+		"name",
+	)
+	if not name:
+		return
+
+	ps = frappe.get_doc("Property Setter", name)
+	try:
+		order = json.loads(ps.value or "[]")
+	except (TypeError, ValueError):
+		return
+
+	sequence = ["custom_islem_tipi", "custom_parca_item", "custom_parca"]
+	needs_fix = True
+	if all(field in order for field in sequence):
+		start = order.index("custom_islem_tipi")
+		needs_fix = order[start : start + len(sequence)] != sequence
+
+	if needs_fix:
+		anchor = "custom_fasonacil_islem"
+		rest = [field for field in order if field not in sequence]
+		position = rest.index(anchor) + 1 if anchor in rest else len(rest)
+		order = rest[:position] + sequence + rest[position:]
+		ps.value = json.dumps(order)
+		ps.save(ignore_permissions=True)
+		frappe.clear_cache(doctype="Work Order")
 
 
 def ensure_adhoc_job_setup():

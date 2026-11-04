@@ -1320,14 +1320,36 @@ def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
 	currency = doc.get("currency") or ""
 	amount = frappe.utils.fmt_money(doc.get("grand_total") or 0, currency=currency, precision=2)
 
-	message = (
-		f"Merhaba, onayınızı bekleyen satınalma siparişi var.\n\n"
-		f"Sipariş: {doc.name}\n"
-		f"Tedarikçi: {doc.get('supplier_name') or doc.get('supplier') or '-'}\n"
-		f"Tarih: {frappe.utils.formatdate(doc.get('transaction_date'))}\n"
-		f"Tutar: {amount}\n\n"
-		f"Onaylamak için: {link}"
-	)
+	lines = [
+		"Merhaba, onayınızı bekleyen satınalma siparişi var.",
+		"",
+		f"Sipariş: {doc.name}",
+		f"Tedarikçi: {doc.get('supplier_name') or doc.get('supplier') or '-'}",
+		f"Tarih: {frappe.utils.formatdate(doc.get('transaction_date'))}",
+		f"Tutar: {amount}",
+	]
+
+	# Revizyon siparişinde iptal edilen eski siparişin bilgileri ve fark özeti
+	# de onay mesajına eklenir.
+	from herdem_manufacturing.overrides.purchase_order import get_revision_info
+
+	revision = get_revision_info(doc)
+	if revision:
+		lines += [
+			"",
+			f"REVİZYON: {revision['source']} numaralı iptal edilen siparişin yerine oluşturuldu.",
+			f"Eski sipariş: {revision['supplier'] or '-'} — {revision['date'] or '-'} — {revision['total']}",
+		]
+		if revision["reason"]:
+			lines.append(f"Revizyon gerekçesi: {revision['reason']}")
+		if revision["changes"]:
+			lines.append("Değişiklikler:")
+			lines += [f"- {change}" for change in revision["changes"][:10]]
+			if len(revision["changes"]) > 10:
+				lines.append(f"- ... ve {len(revision['changes']) - 10} değişiklik daha")
+
+	lines += ["", f"Onaylamak için: {link}"]
+	message = "\n".join(lines)
 
 	_log_whatsapp_request(doc, to_user, number)
 
@@ -1352,7 +1374,14 @@ def get_pending_po_whatsapp_link(to_user: str | None = None):
 	rows = frappe.get_all(
 		"Purchase Order",
 		filters={"docstatus": 0, "workflow_state": "Taslak"},
-		fields=["name", "supplier_name", "grand_total", "currency", "transaction_date"],
+		fields=[
+			"name",
+			"supplier_name",
+			"grand_total",
+			"currency",
+			"transaction_date",
+			"amended_from",
+		],
 		order_by="transaction_date asc",
 		limit_page_length=50,
 	)
@@ -1364,7 +1393,8 @@ def get_pending_po_whatsapp_link(to_user: str | None = None):
 		lines = [f"Onay bekleyen {len(rows)} satınalma siparişi:\n"]
 		for r in rows:
 			amount = frappe.utils.fmt_money(r.grand_total or 0, currency=r.currency or "", precision=2)
-			lines.append(f"• {r.name} — {r.supplier_name or '-'} — {amount}")
+			revision = f" (revizyon: {r.amended_from})" if r.amended_from else ""
+			lines.append(f"• {r.name}{revision} — {r.supplier_name or '-'} — {amount}")
 		lines.append(f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state=Taslak")
 		message = "\n".join(lines)
 

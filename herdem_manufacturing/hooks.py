@@ -29,6 +29,12 @@ override_doctype_class = {
 # "Loading..." forever. See herdem_manufacturing/overrides/query_report.py.
 override_whitelisted_methods = {
 	"frappe.desk.query_report.run": "herdem_manufacturing.overrides.query_report.run",
+	# Onaysız satınalma siparişi e-posta ile dışarı gönderilemez.
+	"frappe.core.doctype.communication.email.make": "herdem_manufacturing.overrides.purchase_order_email.make",
+	# Onaylanmış siparişte "Ürünleri Güncelle" sunucu tarafında da kapalı.
+	"erpnext.controllers.accounts_controller.update_child_qty_rate": (
+		"herdem_manufacturing.overrides.purchase_order.update_child_qty_rate"
+	),
 }
 
 # Form JS loaded on top of the core doctype JS
@@ -36,6 +42,11 @@ override_whitelisted_methods = {
 doctype_js = {
 	"Workstation": "public/js/workstation_custom.js",
 	"Work Order": "public/js/work_order_custom.js",
+	"Purchase Order": "public/js/purchase_order_form.js",
+}
+
+doctype_list_js = {
+	"Purchase Order": "public/js/purchase_order_list.js",
 }
 
 # Desk-wide CSS
@@ -59,7 +70,13 @@ app_include_css = ["plant_floor.bundle.css"]
 # `dialog.set_values(...)` is called with a different value. This is exactly
 # what the Dashboard Chart (report-backed) filter dialog does. See the file
 # header for the full explanation.
-app_include_js = ["/assets/herdem_manufacturing/js/desk_date_fix.js"]
+app_include_js = [
+	"/assets/herdem_manufacturing/js/desk_date_fix.js",
+	"/assets/herdem_manufacturing/js/landing_default_workspace.js",
+	# kartek.herdem.com only (guarded in the file): logout lands on the
+	# corporate site homepage instead of the login screen.
+	"/assets/herdem_manufacturing/js/desk_logout_to_site.js",
+]
 
 # Expose a cache-busting version (file mtime) for the downtime board renderer,
 # so the Desk page and the full-screen page can add "?v=" to its script URL.
@@ -215,10 +232,23 @@ doc_events = {
 		"validate": "herdem_manufacturing.overrides.downtime_entry.on_validate",
 		"on_update": "herdem_manufacturing.overrides.downtime_entry.on_update",
 	},
+	# Satınalma Siparişi onay kapısı: yalnızca mustafa@erbend.com onaylar/iptal eder.
+	# Workflow'a ek olarak doğrudan submit/cancel çağrılarını da kapatır.
+	"Purchase Order": {
+		"onload": "herdem_manufacturing.overrides.purchase_order.onload_purchase_order",
+		"validate": "herdem_manufacturing.overrides.purchase_order.validate_purchase_order",
+		"before_submit": "herdem_manufacturing.overrides.purchase_order.before_submit_purchase_order",
+		"before_cancel": "herdem_manufacturing.overrides.purchase_order.before_cancel_purchase_order",
+	},
+	# Onaysız satınalma siparişi e-posta ile dışarı gönderilemez (2. katman).
+	"Communication": {
+		"validate": "herdem_manufacturing.overrides.purchase_order_email.validate_communication",
+	},
 	# Close stale Downtime Entries when a Job Card starts/finishes work, so a
 	# workstation that runs again (e.g. the operator started another Job Card
 	# instead of using Resume) does not stay on the live downtime board.
 	"Job Card": {
+		"before_insert": "herdem_manufacturing.overrides.work_order.block_duplicate_adhoc_job_card",
 		"on_update": "herdem_manufacturing.overrides.workstation.on_job_card_change",
 		"on_cancel": "herdem_manufacturing.overrides.workstation.on_job_card_change",
 	},

@@ -70,7 +70,9 @@ frappe.ui.form.on("Purchase Order", {
 });
 
 function add_revision_button(frm) {
-	if (!frm.perm[0] || !frm.perm[0].create || !frm.perm[0].cancel) return;
+	// `create` istemcide kayıtlı belgeler için hesaplanmaz (yalnızca sunucuda
+	// doctype seviyesinde vardır); bu yüzden yalnızca iptal yetkisine bakılır.
+	if (!frm.perm[0] || !frm.perm[0].cancel) return;
 
 	// Teslimat/fatura/avans başlamış siparişler revize edilemez (sunucu da
 	// aynı kontrolü yapar). Butonu boş yere göstermeyelim.

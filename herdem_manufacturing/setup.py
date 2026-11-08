@@ -683,6 +683,7 @@ def after_migrate():
 		ensure_downtime_custom_fields()
 		ensure_ui_parity_fields()
 		ensure_po_revision_fields()
+		ensure_po_approver_role_permissions()
 		ensure_downtime_reports()
 		ensure_oee_dashboard()
 		ensure_downtime_dashboard()
@@ -849,6 +850,82 @@ def ensure_po_revision_fields():
 		changed = _ensure_custom_field(spec, "Purchase Order") or changed
 	if changed:
 		frappe.clear_cache(doctype="Purchase Order")
+
+
+PO_APPROVER_ROLE = "Satınalma Onay Yetkilisi"
+PO_APPROVER_PERMS = {
+	"read": 1,
+	"write": 1,
+	"submit": 1,
+	"cancel": 1,
+	"amend": 1,
+	"print": 1,
+	"email": 1,
+}
+# Sipariş onaylanırken ERPNext'in validate akışı bu kayıtları okur (tedarikçi
+# detayı, ürün, muhasebe hesabı, şirket). Rol tek başına yeterli olsun diye
+# yalnızca okuma izni verilir.
+PO_APPROVER_SUPPORT_DOCTYPES = ("Supplier", "Item", "Account", "Company")
+
+
+def ensure_po_approver_role_permissions():
+	"""`Satınalma Onay Yetkilisi` rolüne Purchase Order izinlerini verir.
+
+	Rol yalnızca bu sitede tanımlıdır; yoksa hiçbir şey yapılmaz. Yetkililerin
+	başka roller (Purchase User/Manager) almasına gerek kalmadan siparişi
+	görüp onaylayabilmesi için gereklidir.
+	"""
+	if not frappe.db.exists("Role", PO_APPROVER_ROLE):
+		return
+	if not frappe.db.exists("Workflow", {"document_type": "Purchase Order", "is_active": 1}):
+		return
+
+	# Custom DocPerm varsa Frappe standart DocPerm'ların yerine yalnızca bunları
+	# kullanır. Bu yüzden önce mevcut standart izinlerin tamamını kopyala;
+	# aksi hâlde tek satır eklemek diğer rollerin izinlerini siler.
+	from frappe.permissions import setup_custom_perms
+
+	setup_custom_perms("Purchase Order")
+
+	if not frappe.db.exists(
+		"Custom DocPerm",
+		{"parent": "Purchase Order", "parenttype": "DocType", "role": PO_APPROVER_ROLE},
+	):
+		perm = frappe.new_doc("Custom DocPerm")
+		perm.update(
+			{
+				"parent": "Purchase Order",
+				"parenttype": "DocType",
+				"parentfield": "permissions",
+				"role": PO_APPROVER_ROLE,
+				"permlevel": 0,
+				**PO_APPROVER_PERMS,
+			}
+		)
+		perm.insert(ignore_permissions=True)
+		frappe.clear_cache(doctype="Purchase Order")
+
+	# Onay sırasında ERPNext tedarikçi/ürün/hesap/şirket kayıtlarını okur.
+	for doctype in PO_APPROVER_SUPPORT_DOCTYPES:
+		if frappe.db.exists(
+			"Custom DocPerm",
+			{"parent": doctype, "parenttype": "DocType", "role": PO_APPROVER_ROLE},
+		):
+			continue
+		setup_custom_perms(doctype)
+		perm = frappe.new_doc("Custom DocPerm")
+		perm.update(
+			{
+				"parent": doctype,
+				"parenttype": "DocType",
+				"parentfield": "permissions",
+				"role": PO_APPROVER_ROLE,
+				"permlevel": 0,
+				"read": 1,
+			}
+		)
+		perm.insert(ignore_permissions=True)
+		frappe.clear_cache(doctype=doctype)
 
 
 # ---------------------------------------------------------------------------

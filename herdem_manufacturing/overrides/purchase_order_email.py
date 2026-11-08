@@ -1,7 +1,8 @@
 """Onaysız satınalma siparişi dışarı gönderilemez.
 
-Kural: Purchase Order yalnızca mustafa@erbend.com onayladıktan sonra (docstatus 1
-ve workflow_state "Onaylandı") e-posta ile tedarikçiye/üçüncü kişiye gönderilebilir.
+Kural: Purchase Order yalnızca `Satınalma Onay Yetkilisi` rolündeki bir kullanıcı
+onayladıktan sonra (docstatus 1 ve workflow_state "Onaylandı") e-posta ile
+tedarikçiye/üçüncü kişiye gönderilebilir.
 
 Frappe'de "E-posta" düğmesi `frappe.core.doctype.communication.email.make`
 whitelisted metodunu çağırır. Bu metot burada sarılır: içeriden gelen otomatik
@@ -38,8 +39,8 @@ def _po_send_blocked_reason(name: str) -> str | None:
 
 	return _(
 		"Onaylanmamış satınalma siparişi dışarı gönderilemez. "
-		"Sipariş önce {0} tarafından onaylanmalıdır."
-	).format("mustafa@erbend.com")
+		"Sipariş önce {0} rolündeki bir kullanıcı tarafından onaylanmalıdır."
+	).format(_("Satınalma Onay Yetkilisi"))
 
 
 @frappe.whitelist()

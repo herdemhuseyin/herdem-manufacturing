@@ -1,8 +1,10 @@
 """Satınalma Siparişi onay kapısı.
 
-Kural: Purchase Order yalnızca mustafa@erbend.com tarafından onaylanıp
-kesinleştirilebilir (submit) veya iptal edilebilir (cancel). Administrator
-acil durum istisnasıdır ve her istisna Error Log'a yazılır.
+Kural: Purchase Order yalnızca `Satınalma Onay Yetkilisi` rolündeki etkin
+kullanıcılar tarafından onaylanıp kesinleştirilebilir (submit) veya iptal
+edilebilir (cancel). Yetkililer rolden dinamik okunur; rol ataması değişince
+kod değişikliği gerekmez. Administrator acil durum istisnasıdır ve her istisna
+Error Log'a yazılır.
 
 Frappe'nin workflow kontrolü, durum değişmeden yapılan doğrudan submit'i
 engellemez (validate_workflow current_state == next_state olduğunda geçiş
@@ -17,14 +19,18 @@ import frappe
 from frappe import _
 from frappe.utils import flt, fmt_money, formatdate, now_datetime
 
-APPROVER = "mustafa@erbend.com"
+APPROVER_ROLE = "Satınalma Onay Yetkilisi"
 ADMIN = "Administrator"
-AUTHORIZED_USERS = {APPROVER, ADMIN}
 
 # Bu durumlara geçiş yalnızca yetkili onaycı ile yapılabilir.
 PROTECTED_STATES = {"Onaylandı", "İptal Edildi", "Kapatıldı"}
 DRAFT_STATE = "Taslak"
+REJECTED_STATE = "Red Edildi"
 APPROVED_STATE = "Onaylandı"
+
+# Onaysız sipariş yazdırılamaz: taslak ve reddedilmiş siparişlerin çıktısı
+# yalnızca onaylandıktan sonra alınabilir.
+PRINT_BLOCKED_STATES = {DRAFT_STATE, REJECTED_STATE}
 
 # Revizyon akışında (tek adımda iptal + yeni taslak) before_cancel kapısını
 # yalnızca bu bayrak açıkken geçiriyoruz. Bayrak istemciden set edilemez;
@@ -37,8 +43,52 @@ REVISION_FIELDS = (
 )
 
 
+def get_approvers(only_with_mobile: bool = False) -> list[dict]:
+	"""`Satınalma Onay Yetkilisi` rolündeki etkin kullanıcılar.
+
+	Rol her istekte veritabanından okunur (kısa ömürlü `frappe.local`
+	önbelleğiyle), böylece rol ataması değişince kod güncellemesi gerekmez.
+	"""
+	if not hasattr(frappe.local, "_po_approvers"):
+		user_names = frappe.get_all(
+			"Has Role",
+			filters={"role": APPROVER_ROLE, "parenttype": "User"},
+			pluck="parent",
+		)
+		rows = []
+		if user_names:
+			rows = frappe.get_all(
+				"User",
+				filters={
+					"name": ("in", user_names),
+					"enabled": 1,
+					"user_type": "System User",
+				},
+				fields=["name", "full_name", "mobile_no"],
+				order_by="name asc",
+			)
+		frappe.local._po_approvers = rows
+
+	rows = frappe.local._po_approvers
+	if only_with_mobile:
+		return [row for row in rows if row.get("mobile_no")]
+	return rows
+
+
+def is_approver(user: str | None = None) -> bool:
+	"""Kullanıcı `Satınalma Onay Yetkilisi` rolünde mi (veya Administrator mü)?"""
+	user = user or frappe.session.user
+	if user == ADMIN:
+		return True
+	return any(row.name == user for row in get_approvers())
+
+
+def approver_role_label() -> str:
+	return _("Satınalma Onay Yetkilisi")
+
+
 def _is_authorized() -> bool:
-	return frappe.session.user in AUTHORIZED_USERS
+	return is_approver()
 
 
 def _revision_in_progress(doc) -> bool:
@@ -85,8 +135,9 @@ def validate_purchase_order(doc, method=None):
 				_log_attempt(f"durum değişikliği {previous_state} -> {new_state}", doc)
 				frappe.throw(
 					_(
-						"Satınalma siparişini yalnızca {0} onaylayabilir veya iptal edebilir."
-					).format(APPROVER),
+						"Satınalma siparişini yalnızca {0} rolündeki kullanıcılar "
+						"onaylayabilir veya iptal edebilir."
+					).format(approver_role_label()),
 					frappe.PermissionError,
 				)
 
@@ -130,7 +181,9 @@ def before_submit_purchase_order(doc, method=None):
 	if not _is_authorized():
 		_log_attempt("submit", doc)
 		frappe.throw(
-			_("Satınalma siparişini yalnızca {0} onaylayabilir.").format(APPROVER),
+			_("Satınalma siparişini yalnızca {0} rolündeki kullanıcılar onaylayabilir.").format(
+				approver_role_label()
+			),
 			frappe.PermissionError,
 		)
 
@@ -140,13 +193,37 @@ def before_submit_purchase_order(doc, method=None):
 	_stamp_approval(doc)
 
 
+def before_print_purchase_order(doc, method=None, print_settings=None):
+	"""Taslak ve reddedilmiş siparişlerin çıktısını engeller.
+
+	Bu kanca, Frappe'nin tüm yazdırma yollarında (print view, PDF indirme,
+	toplu PDF, ham yazdırma) şablon üretilmeden önce çalışır. Rol düzeyindeki
+	"print" izni tek başına kapı olamaz: Frappe, "read" izni olan kullanıcının
+	yazdırmasına da izin verir.
+	"""
+	if frappe.session.user == ADMIN:
+		return
+
+	if doc.get("workflow_state") in PRINT_BLOCKED_STATES:
+		_log_attempt(f"print ({doc.get('workflow_state')})", doc)
+		frappe.throw(
+			_(
+				"{0} durumundaki satınalma siparişi yazdırılamaz. "
+				"Sipariş önce onaylanmalıdır."
+			).format(_(doc.get("workflow_state"))),
+			frappe.PermissionError,
+		)
+
+
 def before_cancel_purchase_order(doc, method=None):
 	# Revizyon akışı satın alma kullanıcısına bu sipariş için iptal izni verir;
 	# izin yalnızca `create_revision` içinde, tek transaction boyunca açıktır.
 	if not _is_authorized() and not _revision_in_progress(doc):
 		_log_attempt("cancel", doc)
 		frappe.throw(
-			_("Satınalma siparişini yalnızca {0} iptal edebilir.").format(APPROVER),
+			_("Satınalma siparişini yalnızca {0} rolündeki kullanıcılar iptal edebilir.").format(
+				approver_role_label()
+			),
 			frappe.PermissionError,
 		)
 
@@ -218,7 +295,7 @@ def create_revision(po_name: str, reason: str | None = None):
 
 	- Eski sipariş `İptal Edildi` olur.
 	- Yeni sipariş `amended_from` ile eski siparişe bağlanır ve `Taslak` başlar.
-	- Yeni sipariş normal onay döngüsüne girer (yalnızca mustafa onaylar).
+	- Yeni sipariş normal onay döngüsüne girer (yalnızca `Satınalma Onay Yetkilisi` onaylar).
 	"""
 	reason = (reason or "").strip()
 	if not reason:

@@ -1258,9 +1258,40 @@ def create_adhoc_job(
 # ---------------------------------------------------------------------------
 # Meta WhatsApp Business hesabı olmadan, hazır metni WhatsApp uygulamasında
 # açan bir bağlantı üretir. Gönderimi kullanıcı kendisi tetikler.
-# Onay linki ERP'ye götürür; onay yine mustafa'nın kendi hesabıyla verilir.
+# Onay linki ERP'ye götürür; onay yine yetkilinin kendi hesabıyla verilir.
+# Alıcılar `Satınalma Onay Yetkilisi` rolünden dinamik okunur.
 
-PO_APPROVER = "mustafa@erbend.com"
+
+def _po_approvers():
+	from herdem_manufacturing.overrides.purchase_order import get_approvers
+
+	return get_approvers()
+
+
+def _default_po_approver() -> str:
+	"""Roldeki cep telefonu tanımlı ilk yetkiliyi seçer."""
+	approvers = [row for row in _po_approvers() if row.get("mobile_no")]
+	if not approvers:
+		frappe.throw(
+			frappe._(
+				"Satınalma Onay Yetkilisi rolünde cep telefonu tanımlı etkin kullanıcı yok. "
+				"Kullanıcı kaydına cep telefonu ekleyin."
+			)
+		)
+	return approvers[0].name
+
+
+def _resolve_po_approver(to_user: str | None = None) -> str:
+	"""Alıcıyı doğrular; verilmemişse roldeki uygun yetkiliyi döndürür."""
+	if not to_user:
+		return _default_po_approver()
+
+	if not any(row.name == to_user for row in _po_approvers()):
+		frappe.throw(
+			frappe._("{0} kullanıcısı Satınalma Onay Yetkilisi rolünde değil.").format(to_user),
+			frappe.PermissionError,
+		)
+	return to_user
 
 
 def _site_url() -> str:
@@ -1305,12 +1336,29 @@ def _log_whatsapp_request(doc, to_user: str, number: str, bulk: bool = False) ->
 
 
 @frappe.whitelist()
+def get_po_approvers():
+	"""WhatsApp ile onay isteği gönderilebilecek yetkililer (rolden dinamik)."""
+	frappe.has_permission("Purchase Order", "read", throw=True)
+
+	return [
+		{
+			"user": row.name,
+			"full_name": row.get("full_name") or row.name,
+			"mobile_no": row.get("mobile_no"),
+			"wa_number": "".join(ch for ch in str(row.get("mobile_no")) if ch.isdigit()),
+		}
+		for row in _po_approvers()
+		if row.get("mobile_no")
+	]
+
+
+@frappe.whitelist()
 def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
 	"""Onay bekleyen sipariş için wa.me bağlantısı ve mesaj metnini döndürür."""
 	doc = frappe.get_doc("Purchase Order", po_name)
 	doc.check_permission("read")
 
-	to_user = to_user or PO_APPROVER
+	to_user = _resolve_po_approver(to_user)
 	number = _wa_number(to_user)
 
 	from urllib.parse import quote
@@ -1366,7 +1414,7 @@ def get_pending_po_whatsapp_link(to_user: str | None = None):
 	"""Onay bekleyen tüm siparişlerin özetini tek WhatsApp mesajı olarak hazırlar."""
 	frappe.has_permission("Purchase Order", "read", throw=True)
 
-	to_user = to_user or PO_APPROVER
+	to_user = _resolve_po_approver(to_user)
 	number = _wa_number(to_user)
 
 	from urllib.parse import quote

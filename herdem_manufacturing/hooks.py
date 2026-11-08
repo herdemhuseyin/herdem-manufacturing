@@ -73,6 +73,8 @@ app_include_css = ["plant_floor.bundle.css"]
 app_include_js = [
 	"/assets/herdem_manufacturing/js/desk_date_fix.js",
 	"/assets/herdem_manufacturing/js/landing_default_workspace.js",
+	# PO onay isteğinde alıcıyı `Satınalma Onay Yetkilisi` rolünden seçtirir.
+	"/assets/herdem_manufacturing/js/po_approver_picker.js",
 	# kartek.herdem.com only (guarded in the file): logout lands on the
 	# corporate site homepage instead of the login screen.
 	"/assets/herdem_manufacturing/js/desk_logout_to_site.js",
@@ -232,13 +234,15 @@ doc_events = {
 		"validate": "herdem_manufacturing.overrides.downtime_entry.on_validate",
 		"on_update": "herdem_manufacturing.overrides.downtime_entry.on_update",
 	},
-	# Satınalma Siparişi onay kapısı: yalnızca mustafa@erbend.com onaylar/iptal eder.
+	# Satınalma Siparişi onay kapısı: yalnızca `Satınalma Onay Yetkilisi` rolü onaylar/iptal eder.
 	# Workflow'a ek olarak doğrudan submit/cancel çağrılarını da kapatır.
 	"Purchase Order": {
 		"onload": "herdem_manufacturing.overrides.purchase_order.onload_purchase_order",
 		"validate": "herdem_manufacturing.overrides.purchase_order.validate_purchase_order",
 		"before_submit": "herdem_manufacturing.overrides.purchase_order.before_submit_purchase_order",
 		"before_cancel": "herdem_manufacturing.overrides.purchase_order.before_cancel_purchase_order",
+		# Taslak/Red Edildi siparişlerin çıktısı alınamaz (yazdırma kapısı).
+		"before_print": "herdem_manufacturing.overrides.purchase_order.before_print_purchase_order",
 	},
 	# Onaysız satınalma siparişi e-posta ile dışarı gönderilemez (2. katman).
 	"Communication": {

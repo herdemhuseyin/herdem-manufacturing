@@ -2,7 +2,27 @@
 //  - Taslak siparişi onaycıya WhatsApp ile gönder.
 //  - Onaylanmış siparişte "Ürünleri Güncelle"yi gösterme.
 //  - Onaylanmış siparişi tek adımda revize et (eski iptal + bağlantılı yeni taslak).
+//  - Taslak/Red Edildi siparişte yazdırma kapalı (sunucu da engelliyor).
 // Meta hesabı gerektirmez; wa.me bağlantısı açar, gönderimi kullanıcı yapar.
+
+const PO_PRINT_BLOCKED_STATES = ["Taslak", "Red Edildi"];
+
+function hd_po_print_blocked(doc) {
+	return !!doc && PO_PRINT_BLOCKED_STATES.includes(doc.workflow_state);
+}
+
+// Yazdırma düğmeleri (araç çubuğu, kenar çubuğu, menü) bu fonksiyona bakar.
+if (!frappe.model.__hd_po_can_print_wrapped) {
+	const _can_print_doc = frappe.model.can_print_doc;
+	frappe.model.can_print_doc = function (frm) {
+		if (frm && frm.doc && frm.doc.doctype === "Purchase Order" && hd_po_print_blocked(frm.doc)) {
+			return false;
+		}
+		return _can_print_doc.apply(this, arguments);
+	};
+	frappe.model.__hd_po_can_print_wrapped = true;
+}
+
 frappe.ui.form.on("Purchase Order", {
 	refresh(frm) {
 		// Onaysız sipariş dışarı gönderilemez: kullanıcıya net mesaj göster.
@@ -16,13 +36,27 @@ frappe.ui.form.on("Purchase Order", {
 					indicator: "red",
 					message: __(
 						"Onaylanmamış satınalma siparişi tedarikçiye gönderilemez. " +
-							"Sipariş önce mustafa@erbend.com tarafından onaylanmalıdır."
+							"Sipariş önce Satınalma Onay Yetkilisi rolündeki bir kullanıcı tarafından onaylanmalıdır."
 					),
 				});
 			};
 		}
 
 		if (!frm.doc.name || frm.is_new()) return;
+
+		// Ctrl+P ve diğer yollar için: taslak/red edilen siparişte yazdırma yok.
+		if (hd_po_print_blocked(frm.doc)) {
+			frm.print_doc = () => {
+				frappe.msgprint({
+					title: __("Yazdırılamaz"),
+					indicator: "red",
+					message: __(
+						"{0} durumundaki satınalma siparişi yazdırılamaz. Sipariş önce onaylanmalıdır.",
+						[__(frm.doc.workflow_state)]
+					),
+				});
+			};
+		}
 
 		// Onaylanmış siparişte ürün güncelleme kapalı (sunucu da engelliyor).
 		if (frm.doc.docstatus === 1 && frm.doc.workflow_state === "Onaylandı") {
@@ -41,27 +75,32 @@ frappe.ui.form.on("Purchase Order", {
 		if (frm.doc.docstatus !== 0) return;
 
 		frm.add_custom_button(__("WhatsApp ile Gönder"), () => {
-			frappe.call({
-				method: "herdem_manufacturing.api.get_po_whatsapp_link",
-				args: { po_name: frm.doc.name },
-				freeze: true,
-				freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
-				callback: (r) => {
-					if (!r.message) return;
-					window.open(r.message.url, "_blank");
-					frappe.show_alert({
-						message: __("{0} numarasına WhatsApp mesajı hazırlandı.", [
-							r.message.number,
-						]),
-						indicator: "green",
+			hd_po_pick_approver({
+				title: __("Onay İsteği Gönder"),
+				on_select: (approver) => {
+					frappe.call({
+						method: "herdem_manufacturing.api.get_po_whatsapp_link",
+						args: { po_name: frm.doc.name, to_user: approver.user },
+						freeze: true,
+						freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
+						callback: (r) => {
+							if (!r.message) return;
+							window.open(r.message.url, "_blank");
+							frappe.show_alert({
+								message: __("{0} numarasına WhatsApp mesajı hazırlandı.", [
+									r.message.number,
+								]),
+								indicator: "green",
+							});
+							// Activity'ye düşen kaydı hemen göster.
+							setTimeout(() => {
+								if (frm.timeline) frm.timeline.refresh();
+								// Kaydedilmemiş değişiklik yoksa belgeyi tazele:
+								// zaman çizelgesi yeni Activity kaydını böyle kesin gösterir.
+								if (!frm.is_dirty()) frm.reload_doc();
+							}, 900);
+						},
 					});
-					// Activity'ye düşen kaydı hemen göster.
-					setTimeout(() => {
-						if (frm.timeline) frm.timeline.refresh();
-						// Kaydedilmemiş değişiklik yoksa belgeyi tazele:
-						// zaman çizelgesi yeni Activity kaydını böyle kesin gösterir.
-						if (!frm.is_dirty()) frm.reload_doc();
-					}, 900);
 				},
 			});
 		});
@@ -97,7 +136,7 @@ function add_revision_button(frm) {
 							[`<b>${frappe.utils.escape_html(frm.doc.name)}</b>`]
 						)}</p>
 						<p>${__(
-							"Yeni sipariş, mustafa@erbend.com onayından geçmeden tedarikçiye gönderilemez."
+							"Yeni sipariş, Satınalma Onay Yetkilisi rolündeki bir kullanıcının onayından geçmeden tedarikçiye gönderilemez."
 						)}</p>
 					</div>`,
 				},

@@ -14,17 +14,23 @@ frappe.listview_settings["Purchase Order"] =
 
 		// v16 listesinde "İşlemler" grubu görünmüyor; "..." menüsüne ekliyoruz.
 		listview.page.add_menu_item(__("WhatsApp ile Gönder (Bekleyenler)"), () => {
-			frappe.call({
-				method: "herdem_manufacturing.api.get_pending_po_whatsapp_link",
-				freeze: true,
-				freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
-				callback: (r) => {
-					if (!r.message) return;
-					if (!r.message.count) {
-						frappe.msgprint(__("Onay bekleyen sipariş yok."));
-						return;
-					}
-					window.open(r.message.url, "_blank");
+			hd_po_pick_approver({
+				title: __("Bekleyenleri Gönder"),
+				on_select: (approver) => {
+					frappe.call({
+						method: "herdem_manufacturing.api.get_pending_po_whatsapp_link",
+						args: { to_user: approver.user },
+						freeze: true,
+						freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
+						callback: (r) => {
+							if (!r.message) return;
+							if (!r.message.count) {
+								frappe.msgprint(__("Onay bekleyen sipariş yok."));
+								return;
+							}
+							window.open(r.message.url, "_blank");
+						},
+					});
 				},
 			});
 		});

@@ -26,11 +26,13 @@ ADMIN = "Administrator"
 PROTECTED_STATES = {"Onaylandı", "İptal Edildi", "Kapatıldı"}
 DRAFT_STATE = "Taslak"
 REJECTED_STATE = "Red Edildi"
+CANCELLED_STATE = "İptal Edildi"
 APPROVED_STATE = "Onaylandı"
 
-# Onaysız sipariş yazdırılamaz: taslak ve reddedilmiş siparişlerin çıktısı
-# yalnızca onaylandıktan sonra alınabilir.
-PRINT_BLOCKED_STATES = {DRAFT_STATE, REJECTED_STATE}
+# Onaysız ya da geçersiz sipariş yazdırılamaz: taslak, reddedilmiş ve iptal
+# edilmiş siparişlerin çıktısı alınamaz. Yalnızca onaylı (ve kapatılmış)
+# siparişler yazdırılabilir.
+PRINT_BLOCKED_STATES = {DRAFT_STATE, REJECTED_STATE, CANCELLED_STATE}
 
 # Revizyon akışında (tek adımda iptal + yeni taslak) before_cancel kapısını
 # yalnızca bu bayrak açıkken geçiriyoruz. Bayrak istemciden set edilemez;
@@ -194,25 +196,30 @@ def before_submit_purchase_order(doc, method=None):
 
 
 def before_print_purchase_order(doc, method=None, print_settings=None):
-	"""Taslak ve reddedilmiş siparişlerin çıktısını engeller.
+	"""Taslak, reddedilmiş ve iptal edilmiş siparişlerin çıktısını engeller.
 
 	Bu kanca, Frappe'nin tüm yazdırma yollarında (print view, PDF indirme,
 	toplu PDF, ham yazdırma) şablon üretilmeden önce çalışır. Rol düzeyindeki
 	"print" izni tek başına kapı olamaz: Frappe, "read" izni olan kullanıcının
 	yazdırmasına da izin verir.
+
+	İptal kontrolü hem workflow durumuna hem `docstatus=2` değerine bakar;
+	böylece workflow durumu boş kalmış eski iptal kayıtları da kapsanır.
 	"""
 	if frappe.session.user == ADMIN:
 		return
 
-	if doc.get("workflow_state") in PRINT_BLOCKED_STATES:
-		_log_attempt(f"print ({doc.get('workflow_state')})", doc)
-		frappe.throw(
-			_(
-				"{0} durumundaki satınalma siparişi yazdırılamaz. "
-				"Sipariş önce onaylanmalıdır."
-			).format(_(doc.get("workflow_state"))),
-			frappe.PermissionError,
-		)
+	state = doc.get("workflow_state")
+	blocked = state in PRINT_BLOCKED_STATES or doc.docstatus == 2
+	if not blocked:
+		return
+
+	label = _(state) if state else _("İptal Edildi")
+	_log_attempt(f"print ({label})", doc)
+	frappe.throw(
+		_("{0} durumundaki satınalma siparişi yazdırılamaz.").format(label),
+		frappe.PermissionError,
+	)
 
 
 def before_cancel_purchase_order(doc, method=None):

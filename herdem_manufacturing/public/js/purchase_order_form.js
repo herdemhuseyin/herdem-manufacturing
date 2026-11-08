@@ -2,13 +2,14 @@
 //  - Taslak siparişi onaycıya WhatsApp ile gönder.
 //  - Onaylanmış siparişte "Ürünleri Güncelle"yi gösterme.
 //  - Onaylanmış siparişi tek adımda revize et (eski iptal + bağlantılı yeni taslak).
-//  - Taslak/Red Edildi siparişte yazdırma kapalı (sunucu da engelliyor).
+//  - Taslak/Red Edildi/İptal Edildi siparişte yazdırma kapalı (sunucu da engelliyor).
 // Meta hesabı gerektirmez; wa.me bağlantısı açar, gönderimi kullanıcı yapar.
 
-const PO_PRINT_BLOCKED_STATES = ["Taslak", "Red Edildi"];
+const PO_PRINT_BLOCKED_STATES = ["Taslak", "Red Edildi", "İptal Edildi"];
 
 function hd_po_print_blocked(doc) {
-	return !!doc && PO_PRINT_BLOCKED_STATES.includes(doc.workflow_state);
+	if (!doc) return false;
+	return PO_PRINT_BLOCKED_STATES.includes(doc.workflow_state) || doc.docstatus === 2;
 }
 
 // Yazdırma düğmeleri (araç çubuğu, kenar çubuğu, menü) bu fonksiyona bakar.

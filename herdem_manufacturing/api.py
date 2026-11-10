@@ -1346,21 +1346,41 @@ def get_po_approvers():
 			"full_name": row.get("full_name") or row.name,
 			"mobile_no": row.get("mobile_no"),
 			"wa_number": "".join(ch for ch in str(row.get("mobile_no")) if ch.isdigit()),
+			"has_mobile": bool(row.get("mobile_no")),
 		}
 		for row in _po_approvers()
-		if row.get("mobile_no")
 	]
 
 
-@frappe.whitelist()
-def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
-	"""Onay bekleyen sipariş için wa.me bağlantısı ve mesaj metnini döndürür."""
-	doc = frappe.get_doc("Purchase Order", po_name)
-	doc.check_permission("read")
+def _parse_to_users(to_users) -> list[str]:
+	"""`to_users` istemciden liste, JSON metni veya tek kullanıcı olarak gelebilir."""
+	if not to_users:
+		return [_default_po_approver()]
 
-	to_user = _resolve_po_approver(to_user)
-	number = _wa_number(to_user)
+	if isinstance(to_users, str):
+		try:
+			parsed = frappe.parse_json(to_users)
+		except Exception:
+			parsed = to_users
+		to_users = parsed if isinstance(parsed, (list, tuple)) else [parsed]
 
+	if isinstance(to_users, (list, tuple)):
+		users = [str(u) for u in to_users if u]
+	else:
+		users = [str(to_users)]
+
+	# Sıra korunarak tekilleştir.
+	return list(dict.fromkeys(users)) or [_default_po_approver()]
+
+
+def _wa_link(number: str, message: str) -> str:
+	from urllib.parse import quote
+
+	return f"https://wa.me/{number}?text={quote(message)}"
+
+
+def _build_po_message(doc) -> str:
+	"""Tek sipariş için WhatsApp onay mesajı metni."""
 	from urllib.parse import quote
 
 	link = f"{_site_url()}/app/purchase-order/{quote(doc.name)}"
@@ -1397,28 +1417,53 @@ def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
 				lines.append(f"- ... ve {len(revision['changes']) - 10} değişiklik daha")
 
 	lines += ["", f"Onaylamak için: {link}"]
-	message = "\n".join(lines)
+	return "\n".join(lines)
 
-	_log_whatsapp_request(doc, to_user, number)
 
+def _wa_payload(to_user: str, message: str) -> dict:
+	number = _wa_number(to_user)
 	return {
-		"url": f"https://wa.me/{number}?text={quote(message)}",
+		"user": to_user,
+		"full_name": frappe.utils.get_fullname(to_user),
 		"number": number,
+		"url": _wa_link(number, message),
 		"message": message,
-		"to_user": to_user,
 	}
 
 
 @frappe.whitelist()
-def get_pending_po_whatsapp_link(to_user: str | None = None):
-	"""Onay bekleyen tüm siparişlerin özetini tek WhatsApp mesajı olarak hazırlar."""
-	frappe.has_permission("Purchase Order", "read", throw=True)
+def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
+	"""Onay bekleyen sipariş için wa.me bağlantısı ve mesaj metnini döndürür."""
+	doc = frappe.get_doc("Purchase Order", po_name)
+	doc.check_permission("read")
 
 	to_user = _resolve_po_approver(to_user)
-	number = _wa_number(to_user)
+	payload = _wa_payload(to_user, _build_po_message(doc))
+	_log_whatsapp_request(doc, to_user, payload["number"])
 
-	from urllib.parse import quote
+	payload["to_user"] = to_user
+	return payload
 
+
+@frappe.whitelist()
+def get_po_whatsapp_links(po_name: str, to_users=None):
+	"""Seçilen onay yetkililerinin her biri için ayrı wa.me bağlantısı üretir."""
+	doc = frappe.get_doc("Purchase Order", po_name)
+	doc.check_permission("read")
+
+	users = [_resolve_po_approver(u) for u in _parse_to_users(to_users)]
+	message = _build_po_message(doc)
+
+	links = []
+	for user in users:
+		payload = _wa_payload(user, message)
+		_log_whatsapp_request(doc, user, payload["number"])
+		links.append(payload)
+
+	return {"po_name": doc.name, "message": message, "links": links}
+
+
+def _pending_po_message() -> tuple[str, int]:
 	rows = frappe.get_all(
 		"Purchase Order",
 		filters={"docstatus": 0, "workflow_state": "Taslak"},
@@ -1436,30 +1481,75 @@ def get_pending_po_whatsapp_link(to_user: str | None = None):
 
 	site_url = _site_url()
 	if not rows:
-		message = "Onay bekleyen satınalma siparişi yok."
-	else:
-		lines = [f"Onay bekleyen {len(rows)} satınalma siparişi:\n"]
-		for r in rows:
-			amount = frappe.utils.fmt_money(r.grand_total or 0, currency=r.currency or "", precision=2)
-			revision = f" (revizyon: {r.amended_from})" if r.amended_from else ""
-			lines.append(f"• {r.name}{revision} — {r.supplier_name or '-'} — {amount}")
-		lines.append(f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state=Taslak")
-		message = "\n".join(lines)
+		return "Onay bekleyen satınalma siparişi yok.", 0
 
+	lines = [f"Onay bekleyen {len(rows)} satınalma siparişi:\n"]
+	for r in rows:
+		amount = frappe.utils.fmt_money(r.grand_total or 0, currency=r.currency or "", precision=2)
+		revision = f" (revizyon: {r.amended_from})" if r.amended_from else ""
+		lines.append(f"• {r.name}{revision} — {r.supplier_name or '-'} — {amount}")
+	lines.append(f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state=Taslak")
+
+	return "\n".join(lines), len(rows)
+
+
+@frappe.whitelist()
+def get_pending_po_whatsapp_link(to_user: str | None = None):
+	"""Onay bekleyen tüm siparişlerin özetini tek WhatsApp mesajı olarak hazırlar."""
+	frappe.has_permission("Purchase Order", "read", throw=True)
+
+	to_user = _resolve_po_approver(to_user)
+	message, count = _pending_po_message()
+	payload = _wa_payload(to_user, message)
+
+	if count:
 		# Her siparişin Activity'sine "WhatsApp ile onay istendi" kaydı düş.
-		for r in rows:
+		for name in frappe.get_all(
+			"Purchase Order",
+			filters={"docstatus": 0, "workflow_state": "Taslak"},
+			pluck="name",
+			limit_page_length=50,
+		):
 			try:
-				po = frappe.get_doc("Purchase Order", r.name)
-				_log_whatsapp_request(po, to_user, number, bulk=True)
+				po = frappe.get_doc("Purchase Order", name)
+				_log_whatsapp_request(po, to_user, payload["number"], bulk=True)
 			except Exception:
 				frappe.log_error(
 					title="PO WhatsApp toplu activity kaydı başarısız",
-					message=f"{r.name}\n{frappe.get_traceback()}",
+					message=f"{name}\n{frappe.get_traceback()}",
 				)
 
-	return {
-		"url": f"https://wa.me/{number}?text={quote(message)}",
-		"number": number,
-		"message": message,
-		"count": len(rows),
-	}
+	payload.update({"count": count, "to_user": to_user})
+	return payload
+
+
+@frappe.whitelist()
+def get_pending_po_whatsapp_links(to_users=None):
+	"""Seçilen yetkililerin her biri için bekleyen siparişler özeti üretir."""
+	frappe.has_permission("Purchase Order", "read", throw=True)
+
+	users = [_resolve_po_approver(u) for u in _parse_to_users(to_users)]
+	message, count = _pending_po_message()
+
+	links = []
+	for user in users:
+		payload = _wa_payload(user, message)
+		links.append(payload)
+
+		if count:
+			for name in frappe.get_all(
+				"Purchase Order",
+				filters={"docstatus": 0, "workflow_state": "Taslak"},
+				pluck="name",
+				limit_page_length=50,
+			):
+				try:
+					po = frappe.get_doc("Purchase Order", name)
+					_log_whatsapp_request(po, user, payload["number"], bulk=True)
+				except Exception:
+					frappe.log_error(
+						title="PO WhatsApp toplu activity kaydı başarısız",
+						message=f"{name}\n{frappe.get_traceback()}",
+					)
+
+	return {"message": message, "count": count, "links": links}

@@ -16,20 +16,25 @@ frappe.listview_settings["Purchase Order"] =
 		listview.page.add_menu_item(__("WhatsApp ile Gönder (Bekleyenler)"), () => {
 			hd_po_pick_approver({
 				title: __("Bekleyenleri Gönder"),
-				on_select: (approver) => {
+				on_confirm: (selected, ctx) => {
 					frappe.call({
-						method: "herdem_manufacturing.api.get_pending_po_whatsapp_link",
-						args: { to_user: approver.user },
+						method: "herdem_manufacturing.api.get_pending_po_whatsapp_links",
+						args: { to_users: selected.map((a) => a.user) },
 						freeze: true,
 						freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
 						callback: (r) => {
-							if (!r.message) return;
-							if (!r.message.count) {
-								frappe.msgprint(__("Onay bekleyen sipariş yok."));
+							if (!r.message) {
+								ctx.done([]);
 								return;
 							}
-							window.open(r.message.url, "_blank");
+							if (!r.message.count) {
+								frappe.msgprint(__("Onay bekleyen sipariş yok."));
+								ctx.done([]);
+								return;
+							}
+							ctx.done(r.message.links || []);
 						},
+						error: () => ctx.done([]),
 					});
 				},
 			});

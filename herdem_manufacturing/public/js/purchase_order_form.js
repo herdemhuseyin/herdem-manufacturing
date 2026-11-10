@@ -78,30 +78,38 @@ frappe.ui.form.on("Purchase Order", {
 		frm.add_custom_button(__("WhatsApp ile Gönder"), () => {
 			hd_po_pick_approver({
 				title: __("Onay İsteği Gönder"),
-				on_select: (approver) => {
+				on_confirm: (selected, ctx) => {
 					frappe.call({
-						method: "herdem_manufacturing.api.get_po_whatsapp_link",
-						args: { po_name: frm.doc.name, to_user: approver.user },
+						method: "herdem_manufacturing.api.get_po_whatsapp_links",
+						args: {
+							po_name: frm.doc.name,
+							to_users: selected.map((a) => a.user),
+						},
 						freeze: true,
 						freeze_message: __("WhatsApp bağlantısı hazırlanıyor..."),
 						callback: (r) => {
-							if (!r.message) return;
-							window.open(r.message.url, "_blank");
-							frappe.show_alert({
-								message: __("{0} numarasına WhatsApp mesajı hazırlandı.", [
-									r.message.number,
-								]),
-								indicator: "green",
+							ctx.done((r.message && r.message.links) || []);
+						},
+						error: () => {
+							ctx.done([]);
+							frappe.msgprint({
+								title: __("Gönderilemedi"),
+								indicator: "red",
+								message: __(
+									"WhatsApp bağlantısı oluşturulamadı. Hata kaydını kontrol edin."
+								),
 							});
-							// Activity'ye düşen kaydı hemen göster.
-							setTimeout(() => {
-								if (frm.timeline) frm.timeline.refresh();
-								// Kaydedilmemiş değişiklik yoksa belgeyi tazele:
-								// zaman çizelgesi yeni Activity kaydını böyle kesin gösterir.
-								if (!frm.is_dirty()) frm.reload_doc();
-							}, 900);
 						},
 					});
+				},
+				on_sent: () => {
+					// Activity'ye düşen kayıtları hemen göster.
+					setTimeout(() => {
+						if (frm.timeline) frm.timeline.refresh();
+						// Kaydedilmemiş değişiklik yoksa belgeyi tazele:
+						// zaman çizelgesi yeni Activity kaydını böyle kesin gösterir.
+						if (!frm.is_dirty()) frm.reload_doc();
+					}, 900);
 				},
 			});
 		});

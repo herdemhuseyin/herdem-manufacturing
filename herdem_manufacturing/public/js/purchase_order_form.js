@@ -7,9 +7,29 @@
 
 const PO_PRINT_BLOCKED_STATES = ["Taslak", "Red Edildi", "İptal Edildi"];
 
+// E-posta yalnızca onaylı ve hâlâ açık siparişlerde gönderilebilir.
+const PO_EMAIL_BLOCKED_STATUSES = ["Closed", "Cancelled"];
+
 function hd_po_print_blocked(doc) {
 	if (!doc) return false;
 	return PO_PRINT_BLOCKED_STATES.includes(doc.workflow_state) || doc.docstatus === 2;
+}
+
+function hd_po_email_blocked_reason(doc) {
+	if (!doc) return null;
+	if (doc.docstatus === 2 || doc.status === "Cancelled" || doc.workflow_state === "İptal Edildi") {
+		return __("İptal edilmiş bir satınalma siparişi gönderilemez.");
+	}
+	if (doc.status === "Closed" || doc.workflow_state === "Kapatıldı") {
+		return __("Kapatılmış bir satınalma siparişi gönderilemez.");
+	}
+	if (!(doc.docstatus === 1 && doc.workflow_state === "Onaylandı")) {
+		return __(
+			"Onaylanmamış satınalma siparişi tedarikçiye gönderilemez. " +
+				"Sipariş önce Satınalma Onay Yetkilisi rolündeki bir kullanıcı tarafından onaylanmalıdır."
+		);
+	}
+	return null;
 }
 
 // Yazdırma düğmeleri (araç çubuğu, kenar çubuğu, menü) bu fonksiyona bakar.
@@ -26,19 +46,14 @@ if (!frappe.model.__hd_po_can_print_wrapped) {
 
 frappe.ui.form.on("Purchase Order", {
 	refresh(frm) {
-		// Onaysız sipariş dışarı gönderilemez: kullanıcıya net mesaj göster.
-		if (
-			!frm.is_new() &&
-			!(frm.doc.docstatus === 1 && frm.doc.workflow_state === "Onaylandı")
-		) {
+		// Onaysız/iptal/kapalı sipariş dışarı gönderilemez: kullanıcıya net mesaj göster.
+		const emailBlockedReason = hd_po_email_blocked_reason(frm.doc);
+		if (!frm.is_new() && emailBlockedReason) {
 			frm.email_doc = () => {
 				frappe.msgprint({
 					title: __("Gönderilemez"),
 					indicator: "red",
-					message: __(
-						"Onaylanmamış satınalma siparişi tedarikçiye gönderilemez. " +
-							"Sipariş önce Satınalma Onay Yetkilisi rolündeki bir kullanıcı tarafından onaylanmalıdır."
-					),
+					message: emailBlockedReason,
 				});
 			};
 		}

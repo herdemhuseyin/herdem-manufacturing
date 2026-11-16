@@ -96,12 +96,21 @@ const herdem_workstation_job_card_template = `
 			{% if(d.downtime) { %}
 			<div class="form-column col-sm-2 text-center">
 				<div class="frappe-control herdem-downtime-info" style="font-size:11px;line-height:1.4;color:var(--text-on-danger, #dd412e);word-break:break-word;">
-					{% if(d.downtime.is_open === false) { %}
-						<div style="font-size:10px;color:var(--text-muted);">{{ __("Son duruş") }}</div>
+					{% if(d.downtime.missing) { %}
+						<div style="font-size:10px;color:var(--text-muted);">{{ __("Duruş kaydı yok") }}</div>
+					{% } else { %}
+						{% if(d.downtime.is_open === false) { %}
+							<div style="font-size:10px;color:var(--text-muted);">{{ __("Son duruş") }}</div>
+						{% } %}
+						<div><strong>{{ d.downtime.durma_kodu }}</strong></div>
+						<div>{{ d.downtime.remarks }}</div>
+						{% if(d.downtime.from_time) { %}
+							<div style="font-size:10px;color:var(--text-muted);">
+								{{ frappe.datetime.str_to_user(d.downtime.from_time) }}
+							</div>
+						{% } %}
+						<div>{{ d.downtime.link }}</div>
 					{% } %}
-					<div><strong>{{ d.downtime.durma_kodu }}</strong></div>
-					<div>{{ d.downtime.remarks }}</div>
-					<div>{{ d.downtime.link }}</div>
 				</div>
 			</div>
 			{% } else { %}

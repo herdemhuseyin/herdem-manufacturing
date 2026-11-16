@@ -2,7 +2,9 @@
 
 Kural: Purchase Order yalnızca `Satınalma Onay Yetkilisi` rolündeki bir kullanıcı
 onayladıktan sonra (docstatus 1 ve workflow_state "Onaylandı") e-posta ile
-tedarikçiye/üçüncü kişiye gönderilebilir.
+tedarikçiye/üçüncü kişiye gönderilebilir. Kapalı (status "Closed") veya iptal
+edilmiş (status "Cancelled" / docstatus 2) siparişler onaylı olsa bile
+gönderilemez.
 
 Frappe'de "E-posta" düğmesi `frappe.core.doctype.communication.email.make`
 whitelisted metodunu çağırır. Bu metot burada sarılır: içeriden gelen otomatik
@@ -22,20 +24,23 @@ def _po_send_blocked_reason(name: str) -> str | None:
 		return None
 
 	state = frappe.db.get_value(
-		"Purchase Order", name, ["docstatus", "workflow_state"], as_dict=True
+		"Purchase Order", name, ["docstatus", "workflow_state", "status"], as_dict=True
 	)
 	if not state:
 		# Belge yoksa Frappe'nin kendi hatası devreye girsin.
 		return None
 
-	if state.docstatus == 1 and state.workflow_state == "Onaylandı":
-		return None
-
-	if state.docstatus == 2:
+	# İptal ve kapatma, onaydan sonra da gelebilir: "Onaylandı" durumundaki bir
+	# sipariş ERPNext tarafında Close/Cancel ile kapatılabilir. Bu yüzden durum
+	# kontrolü "onaylı mı" kontrolünden önce yapılmalıdır.
+	if state.docstatus == 2 or state.status == "Cancelled" or state.workflow_state == "İptal Edildi":
 		return _("İptal edilmiş bir satınalma siparişi gönderilemez.")
 
-	if state.workflow_state == "Kapatıldı":
+	if state.status == "Closed" or state.workflow_state == "Kapatıldı":
 		return _("Kapatılmış bir satınalma siparişi gönderilemez.")
+
+	if state.docstatus == 1 and state.workflow_state == "Onaylandı":
+		return None
 
 	return _(
 		"Onaylanmamış satınalma siparişi dışarı gönderilemez. "

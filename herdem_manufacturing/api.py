@@ -207,6 +207,19 @@ def get_job_cards(workstation, search=None, limit=None):
 		# of leaving the reason column empty.
 		if not downtime and d.get("status") == "On Hold":
 			downtime = last_pause_map.get(d.name)
+			# A card can be put on hold from the plain Job Card form, which
+			# records no reason. Say so explicitly instead of showing an empty
+			# slot that looks like a rendering fault.
+			if not downtime:
+				downtime = {
+					"name": "",
+					"link": "",
+					"durma_kodu": "",
+					"remarks": "",
+					"is_open": False,
+					"from_time": "",
+					"missing": True,
+				}
 		d["downtime"] = downtime
 
 	# Ordering: Work In Progress -> On Hold -> Not Started (then any other
@@ -269,7 +282,7 @@ def _open_downtime_map(job_card_names):
 
 
 def _last_pause_map(job_card_names):
-	"""Last pause reason **and Downtime Entry** of each Job Card.
+	"""Last recorded stop **and Downtime Entry** of each Job Card.
 
 	Downtime Entries are closed when production resumes (or right away for a
 	shift-end code with automatic closing), so a Job Card that is still
@@ -277,12 +290,17 @@ def _last_pause_map(job_card_names):
 	operator's note are kept on the Job Card Time Log, and the Downtime Entry ID
 	is recovered from the entry that was created at that pause, so the
 	Workstation card keeps showing the reference of the recorded stop.
+
+	``make_time_log`` appends an empty time log row when a pause closes the
+	running one, so the *last* row of a card is usually blank. Reading only that
+	row hid the reason of every paused card whose child table still carried the
+	placeholder row; the newest row that actually holds a code or a note wins.
 	"""
 	if not job_card_names:
 		return {}
 
 	log_meta = frappe.get_meta("Job Card Time Log")
-	fields = ["parent", "idx", "from_time", "to_time", "durma_nedeni"]
+	fields = ["parent", "idx", "from_time", "to_time", "durma_nedeni", "creation"]
 	for field in ("custom_table_durma_kodu", "durma_kodu", "aciklama_operasyon"):
 		if log_meta.has_field(field):
 			fields.append(field)
@@ -291,34 +309,28 @@ def _last_pause_map(job_card_names):
 		"Job Card Time Log",
 		filters={"parent": ["in", job_card_names]},
 		fields=fields,
-		order_by="parent asc, idx desc",
+		order_by="parent asc, idx asc, creation asc",
 	)
 
 	pauses = {}
 	for row in rows:
-		# keep the most recent time log only; if it is not a pause, there is
-		# nothing to show for this Job Card
-		if row.parent in pauses:
-			continue
-		pauses[row.parent] = None
-		if row.get("durma_nedeni") and row.get("durma_nedeni") != "Duruş":
-			continue
-
 		code = row.get("custom_table_durma_kodu") or row.get("durma_kodu") or ""
-		remarks = row.get("aciklama_operasyon") or ""
+		remarks = (row.get("aciklama_operasyon") or "").strip()
 		if not code and not remarks:
+			# Blank placeholder row, or a plain working row: not a stop record.
 			continue
 
+		# The pause writes its code on the time log it closes, so `to_time` is
+		# the moment the machine stopped.
 		pauses[row.parent] = {
 			"name": "",
 			"link": "",
-			"durma_kodu": code,
+			"durma_kodu": code or (row.get("durma_nedeni") or ""),
 			"remarks": remarks,
 			"is_open": False,
 			"from_time": str(row.get("to_time") or row.get("from_time") or ""),
 		}
 
-	pauses = {name: entry for name, entry in pauses.items() if entry}
 	if not pauses:
 		return {}
 

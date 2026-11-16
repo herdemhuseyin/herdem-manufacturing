@@ -29,10 +29,36 @@ REJECTED_STATE = "Red Edildi"
 CANCELLED_STATE = "İptal Edildi"
 APPROVED_STATE = "Onaylandı"
 
-# Onaysız ya da geçersiz sipariş yazdırılamaz: taslak, reddedilmiş ve iptal
-# edilmiş siparişlerin çıktısı alınamaz. Yalnızca onaylı (ve kapatılmış)
-# siparişler yazdırılabilir.
-PRINT_BLOCKED_STATES = {DRAFT_STATE, REJECTED_STATE, CANCELLED_STATE}
+# Yalnızca açık ve onaylı siparişler yazdırılabilir/e-postalanabilir.
+# Taslak, Red Edildi, İptal Edildi ve Kapatıldı durumları dışarı çıkamaz.
+# ERPNext'in Close/Cancel aksiyonları `workflow_state` alanını "Onaylandı"
+# bırakabildiği için `status` alanı da denetlenir.
+CLOSED_STATUSES = {"Closed", "Cancelled"}
+
+
+def is_open_approved(docstatus, workflow_state, status) -> bool:
+	"""Sipariş açık ve onaylı mı? (yazdırma + e-posta için tek kural)"""
+	return (
+		docstatus == 1
+		and workflow_state == APPROVED_STATE
+		and status not in CLOSED_STATUSES
+	)
+
+
+def state_block_reason(docstatus, workflow_state, status) -> str | None:
+	"""Belge dışarı gönderilemiyorsa kullanıcıya gösterilecek nedeni döndürür."""
+	if docstatus == 2 or workflow_state == CANCELLED_STATE or status == "Cancelled":
+		return _("İptal edilmiş bir satınalma siparişi gönderilemez.")
+	if workflow_state == "Kapatıldı" or status == "Closed":
+		return _("Kapatılmış bir satınalma siparişi gönderilemez.")
+	if docstatus == 0 and workflow_state == REJECTED_STATE:
+		return _("Reddedilmiş bir satınalma siparişi gönderilemez.")
+	if workflow_state != APPROVED_STATE:
+		return _(
+			"Onaylanmamış satınalma siparişi dışarı gönderilemez. "
+			"Sipariş önce {0} rolündeki bir kullanıcı tarafından onaylanmalıdır."
+		).format(_("Satınalma Onay Yetkilisi"))
+	return None
 
 # Revizyon akışında (tek adımda iptal + yeni taslak) before_cancel kapısını
 # yalnızca bu bayrak açıkken geçiriyoruz. Bayrak istemciden set edilemez;
@@ -196,25 +222,25 @@ def before_submit_purchase_order(doc, method=None):
 
 
 def before_print_purchase_order(doc, method=None, print_settings=None):
-	"""Taslak, reddedilmiş ve iptal edilmiş siparişlerin çıktısını engeller.
+	"""Yalnızca açık ve onaylı siparişlerin çıktısını verir.
 
 	Bu kanca, Frappe'nin tüm yazdırma yollarında (print view, PDF indirme,
 	toplu PDF, ham yazdırma) şablon üretilmeden önce çalışır. Rol düzeyindeki
 	"print" izni tek başına kapı olamaz: Frappe, "read" izni olan kullanıcının
 	yazdırmasına da izin verir.
 
-	İptal kontrolü hem workflow durumuna hem `docstatus=2` değerine bakar;
-	böylece workflow durumu boş kalmış eski iptal kayıtları da kapsanır.
+	Kural e-posta kapısıyla aynıdır (`is_open_approved`): taslak, reddedilmiş,
+	iptal edilmiş ve kapatılmış siparişler yazdırılamaz. İptal/kapatma kontrolü
+	hem workflow durumuna hem ERPNext `status` alanına bakar; çünkü Close/Cancel
+	workflow durumunu "Onaylandı" bırakabilir.
 	"""
 	if frappe.session.user == ADMIN:
 		return
 
-	state = doc.get("workflow_state")
-	blocked = state in PRINT_BLOCKED_STATES or doc.docstatus == 2
-	if not blocked:
+	if is_open_approved(doc.docstatus, doc.get("workflow_state"), doc.get("status")):
 		return
 
-	label = _(state) if state else _("İptal Edildi")
+	label = _(doc.get("workflow_state") or doc.get("status") or _("Geçersiz durum"))
 	_log_attempt(f"print ({label})", doc)
 	frappe.throw(
 		_("{0} durumundaki satınalma siparişi yazdırılamaz.").format(label),

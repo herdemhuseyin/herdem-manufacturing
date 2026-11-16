@@ -4,7 +4,8 @@ Kural: Purchase Order yalnızca `Satınalma Onay Yetkilisi` rolündeki bir kulla
 onayladıktan sonra (docstatus 1 ve workflow_state "Onaylandı") e-posta ile
 tedarikçiye/üçüncü kişiye gönderilebilir. Kapalı (status "Closed") veya iptal
 edilmiş (status "Cancelled" / docstatus 2) siparişler onaylı olsa bile
-gönderilemez.
+gönderilemez. Aynı kural yazdırma kapısında da geçerlidir
+(`purchase_order.is_open_approved`).
 
 Frappe'de "E-posta" düğmesi `frappe.core.doctype.communication.email.make`
 whitelisted metodunu çağırır. Bu metot burada sarılır: içeriden gelen otomatik
@@ -15,7 +16,13 @@ etkilenmez, yalnızca kullanıcı kaynaklı gönderimler denetlenir.
 import frappe
 from frappe import _
 
-# Onaysız siparişi göndermeye çalışan kullanıcı kayıt altına alınır.
+from herdem_manufacturing.overrides.purchase_order import (
+	is_open_approved,
+	state_block_reason,
+)
+
+# Acil durum istisnası: yalnızca Administrator. İstisna Error Log'a yazılmaz
+# çünkü kural ihlali değil, bilinçli yönetici müdahalesidir.
 ALLOWED_OVERRIDE_USERS = {"Administrator"}
 
 
@@ -30,22 +37,10 @@ def _po_send_blocked_reason(name: str) -> str | None:
 		# Belge yoksa Frappe'nin kendi hatası devreye girsin.
 		return None
 
-	# İptal ve kapatma, onaydan sonra da gelebilir: "Onaylandı" durumundaki bir
-	# sipariş ERPNext tarafında Close/Cancel ile kapatılabilir. Bu yüzden durum
-	# kontrolü "onaylı mı" kontrolünden önce yapılmalıdır.
-	if state.docstatus == 2 or state.status == "Cancelled" or state.workflow_state == "İptal Edildi":
-		return _("İptal edilmiş bir satınalma siparişi gönderilemez.")
-
-	if state.status == "Closed" or state.workflow_state == "Kapatıldı":
-		return _("Kapatılmış bir satınalma siparişi gönderilemez.")
-
-	if state.docstatus == 1 and state.workflow_state == "Onaylandı":
+	if is_open_approved(state.docstatus, state.workflow_state, state.status):
 		return None
 
-	return _(
-		"Onaylanmamış satınalma siparişi dışarı gönderilemez. "
-		"Sipariş önce {0} rolündeki bir kullanıcı tarafından onaylanmalıdır."
-	).format(_("Satınalma Onay Yetkilisi"))
+	return state_block_reason(state.docstatus, state.workflow_state, state.status)
 
 
 @frappe.whitelist()

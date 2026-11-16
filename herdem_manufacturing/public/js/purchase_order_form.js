@@ -5,31 +5,59 @@
 //  - Taslak/Red Edildi/İptal Edildi siparişte yazdırma kapalı (sunucu da engelliyor).
 // Meta hesabı gerektirmez; wa.me bağlantısı açar, gönderimi kullanıcı yapar.
 
-const PO_PRINT_BLOCKED_STATES = ["Taslak", "Red Edildi", "İptal Edildi"];
+// Yalnızca açık ve onaylı siparişler yazdırılabilir/e-postalanabilir.
+// Sunucudaki `purchase_order.is_open_approved` ile aynı kural.
+const PO_CLOSED_STATUSES = ["Closed", "Cancelled"];
+const PO_CLOSED_STATES = ["İptal Edildi", "Kapatıldı"];
 
-// E-posta yalnızca onaylı ve hâlâ açık siparişlerde gönderilebilir.
-const PO_EMAIL_BLOCKED_STATUSES = ["Closed", "Cancelled"];
+function hd_po_open_approved(doc) {
+	if (!doc) return false;
+	return (
+		doc.docstatus === 1 &&
+		doc.workflow_state === "Onaylandı" &&
+		!PO_CLOSED_STATUSES.includes(doc.status) &&
+		!PO_CLOSED_STATES.includes(doc.workflow_state)
+	);
+}
 
 function hd_po_print_blocked(doc) {
-	if (!doc) return false;
-	return PO_PRINT_BLOCKED_STATES.includes(doc.workflow_state) || doc.docstatus === 2;
+	return !hd_po_open_approved(doc);
 }
 
 function hd_po_email_blocked_reason(doc) {
 	if (!doc) return null;
+
 	if (doc.docstatus === 2 || doc.status === "Cancelled" || doc.workflow_state === "İptal Edildi") {
 		return __("İptal edilmiş bir satınalma siparişi gönderilemez.");
 	}
 	if (doc.status === "Closed" || doc.workflow_state === "Kapatıldı") {
 		return __("Kapatılmış bir satınalma siparişi gönderilemez.");
 	}
-	if (!(doc.docstatus === 1 && doc.workflow_state === "Onaylandı")) {
+	if (doc.workflow_state === "Red Edildi") {
+		return __("Reddedilmiş bir satınalma siparişi gönderilemez.");
+	}
+	if (!hd_po_open_approved(doc)) {
 		return __(
 			"Onaylanmamış satınalma siparişi tedarikçiye gönderilemez. " +
 				"Sipariş önce Satınalma Onay Yetkilisi rolündeki bir kullanıcı tarafından onaylanmalıdır."
 		);
 	}
 	return null;
+}
+
+function hd_po_print_blocked_reason(doc) {
+	if (!doc) return null;
+
+	if (doc.docstatus === 2 || doc.status === "Cancelled" || doc.workflow_state === "İptal Edildi") {
+		return __("{0} durumundaki satınalma siparişi yazdırılamaz.", [__("İptal Edildi")]);
+	}
+	if (doc.status === "Closed" || doc.workflow_state === "Kapatıldı") {
+		return __("{0} durumundaki satınalma siparişi yazdırılamaz.", [__("Kapatıldı")]);
+	}
+	if (doc.workflow_state === "Red Edildi") {
+		return __("{0} durumundaki satınalma siparişi yazdırılamaz.", [__("Red Edildi")]);
+	}
+	return __("Onaylanmamış satınalma siparişi yazdırılamaz. Sipariş önce onaylanmalıdır.");
 }
 
 // Yazdırma düğmeleri (araç çubuğu, kenar çubuğu, menü) bu fonksiyona bakar.
@@ -60,16 +88,13 @@ frappe.ui.form.on("Purchase Order", {
 
 		if (!frm.doc.name || frm.is_new()) return;
 
-		// Ctrl+P ve diğer yollar için: taslak/red edilen siparişte yazdırma yok.
+		// Ctrl+P ve diğer yollar için: yalnızca açık ve onaylı sipariş yazdırılabilir.
 		if (hd_po_print_blocked(frm.doc)) {
 			frm.print_doc = () => {
 				frappe.msgprint({
 					title: __("Yazdırılamaz"),
 					indicator: "red",
-					message: __(
-						"{0} durumundaki satınalma siparişi yazdırılamaz. Sipariş önce onaylanmalıdır.",
-						[__(frm.doc.workflow_state)]
-					),
+					message: hd_po_print_blocked_reason(frm.doc),
 				});
 			};
 		}

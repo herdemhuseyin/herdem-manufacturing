@@ -30,7 +30,15 @@ from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_datetime, get_time, now_datetime, to_timedelta
+from frappe.utils import (
+	cint,
+	flt,
+	get_datetime,
+	get_time,
+	now_datetime,
+	time_diff_in_hours,
+	to_timedelta,
+)
 
 from erpnext.manufacturing.doctype.workstation.workstation import Workstation
 
@@ -322,6 +330,30 @@ def _safe_to_time(to_time, from_time):
 	return to_dt
 
 
+def _next_downtime_start(workstation, exclude_name, after):
+	"""Return the earliest other Downtime Entry start on/after ``after``.
+
+	Used when closing an open entry: ERPNext rejects overlapping rows
+	(``DowntimeEntry.validate_overlap``), so a stale open entry that spans the
+	next record made every Start/Pause on that workstation fail with
+	"Downtime overlaps with ...". Trimming the closing time to the next
+	record's start keeps the timeline clean instead of raising.
+	"""
+	if not workstation:
+		return None
+	return frappe.db.get_value(
+		"Downtime Entry",
+		{
+			"workstation": workstation,
+			"name": ("!=", exclude_name),
+			"docstatus": ("<", 2),
+			"from_time": (">=", after),
+		},
+		"from_time",
+		order_by="from_time asc",
+	)
+
+
 def close_open_downtime_entries(workstation=None, job_card=None, to_time=None, employee=None):
 	"""Close every open Downtime Entry matching a Workstation and/or Job Card.
 
@@ -346,17 +378,45 @@ def close_open_downtime_entries(workstation=None, job_card=None, to_time=None, e
 		filters={"to_time": ["is", "not set"], "docstatus": ["<", 2]},
 		or_filters=or_filters,
 		pluck="name",
+		# Close the latest stop first: each earlier one is then trimmed to the
+		# next record's start, so legacy stacks of open entries unwind without
+		# ever producing an overlap.
+		order_by="from_time desc",
 	)
 
 	closed = []
 	for name in names:
 		dt = frappe.get_doc("Downtime Entry", name)
-		dt.to_time = _safe_to_time(to_time, dt.from_time)
+		target = _safe_to_time(to_time, dt.from_time)
+
+		# Do not close *into* the next entry. ERPNext's overlap check only
+		# compares two closed rows, so this is where a stale open entry (or a
+		# hand-nudged to_time) used to blow up every Start/Pause on the
+		# workstation with "Downtime overlaps with DT-...".
+		next_start = _next_downtime_start(dt.workstation, dt.name, dt.from_time)
+		if next_start and target > get_datetime(next_start):
+			target = get_datetime(next_start)
+
+		if target <= get_datetime(dt.from_time):
+			# A duplicate/nested entry starts at (or before) this one, so no
+			# valid interval is left. Close it with a minimal duration and skip
+			# validation: blocking the operator because of old bad data is
+			# worse than a 1-second record they can fix afterwards.
+			target = get_datetime(dt.from_time) + timedelta(seconds=1)
+			dt.flags.ignore_validate = True
+
+		dt.to_time = target
 		if employee and not dt.operator:
 			dt.operator = employee
 		dt.flags.ignore_permissions = True
 		# closing must never fail on an unrelated missing mandatory field
 		dt.flags.ignore_mandatory = True
+		if dt.flags.ignore_validate:
+			# validate() (and our on_validate) is skipped in this branch, so
+			# keep the derived duration fields consistent ourselves.
+			dt.downtime = time_diff_in_hours(target, dt.from_time) * 60
+			if frappe.get_meta("Downtime Entry").has_field("custom_durma_saati"):
+				dt.custom_durma_saati = round(flt(dt.downtime) / 60.0, 4)
 		dt.save(ignore_permissions=True)
 		closed.append(name)
 
@@ -381,6 +441,24 @@ def _create_downtime_entry(workstation, job_card, durma_kodu, explanation, job_c
 	# for it before opening a new one (keeps durations honest and prevents the
 	# duplicate-open entries that made the board show stale stops).
 	close_open_downtime_entries(workstation=workstation, to_time=from_time)
+
+	# Never start the new stop inside the previous record. ERPNext's overlap
+	# validation ignores open entries (NULL to_time), so without this a stop
+	# could begin seconds before the previous one ended and the next close
+	# would fail ("Downtime overlaps with ...").
+	overlap_end = frappe.db.get_value(
+		"Downtime Entry",
+		{
+			"workstation": workstation,
+			"docstatus": ("<", 2),
+			"from_time": ("<=", from_time),
+			"to_time": (">", from_time),
+		},
+		"to_time",
+		order_by="to_time desc",
+	)
+	if overlap_end:
+		from_time = get_datetime(overlap_end)
 
 	dt = frappe.new_doc("Downtime Entry")
 	dt.workstation = workstation

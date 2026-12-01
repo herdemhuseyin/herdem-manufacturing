@@ -1334,6 +1334,30 @@ def _wa_number(user: str) -> str:
 	return "".join(ch for ch in str(mobile) if ch.isdigit())
 
 
+def _ensure_po_pending_for_whatsapp(doc) -> None:
+	"""WhatsApp onay isteği yalnızca gerçekten onay kuyruğundaki sipariş için.
+
+	Onaycının listesi `Onay Bekliyor` durumunu okur; taslak bir sipariş için
+	gönderilen bağlantı onaycıyı listede bulamayacağı bir kayda götürür.
+	"""
+	from herdem_manufacturing.overrides.purchase_order import PENDING_STATE
+
+	if doc.docstatus == 0 and doc.get("workflow_state") == PENDING_STATE:
+		return
+
+	if doc.docstatus == 1:
+		frappe.throw(frappe._("Bu sipariş zaten onaylanmış; onay isteği gönderilemez."))
+	if doc.docstatus == 2:
+		frappe.throw(frappe._("İptal edilmiş sipariş için onay isteği gönderilemez."))
+
+	frappe.throw(
+		frappe._(
+			"WhatsApp onay isteği yalnızca '{0}' durumundaki siparişler için gönderilebilir. "
+			"Önce 'Onaya Gönder' işlemini kullanın."
+		).format(frappe._(PENDING_STATE))
+	)
+
+
 def _log_whatsapp_request(doc, to_user: str, number: str, bulk: bool = False) -> None:
 	"""Activity (zaman çizelgesi) kaydı: WhatsApp ile onay istendi.
 
@@ -1458,6 +1482,7 @@ def get_po_whatsapp_link(po_name: str, to_user: str | None = None):
 	"""Onay bekleyen sipariş için wa.me bağlantısı ve mesaj metnini döndürür."""
 	doc = frappe.get_doc("Purchase Order", po_name)
 	doc.check_permission("read")
+	_ensure_po_pending_for_whatsapp(doc)
 
 	to_user = _resolve_po_approver(to_user)
 	payload = _wa_payload(to_user, _build_po_message(doc))
@@ -1472,6 +1497,7 @@ def get_po_whatsapp_links(po_name: str, to_users=None):
 	"""Seçilen onay yetkililerinin her biri için ayrı wa.me bağlantısı üretir."""
 	doc = frappe.get_doc("Purchase Order", po_name)
 	doc.check_permission("read")
+	_ensure_po_pending_for_whatsapp(doc)
 
 	users = [_resolve_po_approver(u) for u in _parse_to_users(to_users)]
 	message = _build_po_message(doc)

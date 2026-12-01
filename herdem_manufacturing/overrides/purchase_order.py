@@ -25,9 +25,11 @@ ADMIN = "Administrator"
 # Bu durumlara geçiş yalnızca yetkili onaycı ile yapılabilir.
 PROTECTED_STATES = {"Onaylandı", "İptal Edildi", "Kapatıldı"}
 DRAFT_STATE = "Taslak"
+PENDING_STATE = "Onay Bekliyor"
 REJECTED_STATE = "Red Edildi"
 CANCELLED_STATE = "İptal Edildi"
 APPROVED_STATE = "Onaylandı"
+CLOSED_STATE = "Kapatıldı"
 
 # Yalnızca açık ve onaylı siparişler yazdırılabilir/e-postalanabilir.
 # Taslak, Red Edildi, İptal Edildi ve Kapatıldı durumları dışarı çıkamaz.
@@ -49,10 +51,20 @@ def state_block_reason(docstatus, workflow_state, status) -> str | None:
 	"""Belge dışarı gönderilemiyorsa kullanıcıya gösterilecek nedeni döndürür."""
 	if docstatus == 2 or workflow_state == CANCELLED_STATE or status == "Cancelled":
 		return _("İptal edilmiş bir satınalma siparişi gönderilemez.")
-	if workflow_state == "Kapatıldı" or status == "Closed":
+	if workflow_state == CLOSED_STATE or status == "Closed":
 		return _("Kapatılmış bir satınalma siparişi gönderilemez.")
 	if docstatus == 0 and workflow_state == REJECTED_STATE:
 		return _("Reddedilmiş bir satınalma siparişi gönderilemez.")
+	if workflow_state == PENDING_STATE:
+		return _(
+			"Onay bekleyen satınalma siparişi dışarı gönderilemez. "
+			"Sipariş önce {0} rolündeki bir kullanıcı tarafından onaylanmalıdır."
+		).format(_("Satınalma Onay Yetkilisi"))
+	if workflow_state == DRAFT_STATE:
+		return _(
+			"Satınalma siparişi henüz onaya gönderilmedi. "
+			"Önce 'Onaya Gönder' işlemini kullanın."
+		)
 	if workflow_state != APPROVED_STATE:
 		return _(
 			"Onaylanmamış satınalma siparişi dışarı gönderilemez. "
@@ -168,6 +180,43 @@ def validate_purchase_order(doc, method=None):
 					).format(approver_role_label()),
 					frappe.PermissionError,
 				)
+
+			# Onay bekleyen siparişin kaderi (onay/red) yalnızca onaycıya aittir.
+			# Satın alma kullanıcısı yalnızca "Geri Çek" ile taslağa döndürebilir.
+			if previous_state == PENDING_STATE and new_state in (
+				APPROVED_STATE,
+				REJECTED_STATE,
+			) and not _is_authorized():
+				_log_attempt(f"onay kararı {previous_state} -> {new_state}", doc)
+				frappe.throw(
+					_(
+						"Onay bekleyen siparişi yalnızca {0} rolündeki kullanıcılar "
+						"onaylayabilir veya reddedebilir."
+					).format(approver_role_label()),
+					frappe.PermissionError,
+				)
+
+			# Onaya gönderilen siparişte satır olmalı: onaycıya boş belge düşmesin.
+			if new_state == PENDING_STATE and not (doc.get("items") or []):
+				frappe.throw(_("Onaya göndermek için siparişte en az bir satır olmalıdır."))
+
+		# Onay bekleyen sipariş kilitli: onaycı karar verene kadar içerik
+		# değişmemeli. Aksi hâlde onaylanan tutar ile onaycının gördüğü tutar
+		# farklı olabilir (form salt okunur, ancak API/otomasyon yolu açıktı).
+		if (
+			previous_state == PENDING_STATE
+			and (not new_state or new_state == PENDING_STATE)
+			and not _is_authorized()
+			and not frappe.flags.get("ignore_po_lock")
+		):
+			_log_attempt("onay bekleyen siparişte değişiklik", doc)
+			frappe.throw(
+				_(
+					"Onay bekleyen satınalma siparişi değiştirilemez. "
+					"Düzeltme için önce 'Geri Çek' işlemini kullanın."
+				),
+				frappe.PermissionError,
+			)
 
 	# Onay damgası (denetim izi).
 	_stamp_approval(doc)

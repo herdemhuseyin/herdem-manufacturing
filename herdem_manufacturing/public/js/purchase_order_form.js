@@ -36,6 +36,12 @@ function hd_po_email_blocked_reason(doc) {
 	if (doc.workflow_state === "Red Edildi") {
 		return __("Reddedilmiş bir satınalma siparişi gönderilemez.");
 	}
+	if (doc.workflow_state === "Taslak") {
+		return __("Taslak sipariş gönderilemez. Önce 'Onaya Gönder' işlemini kullanın.");
+	}
+	if (doc.workflow_state === "Onay Bekliyor") {
+		return __("Onay bekleyen satınalma siparişi gönderilemez. Sipariş önce onaylanmalıdır.");
+	}
 	if (!hd_po_open_approved(doc)) {
 		return __(
 			"Onaylanmamış satınalma siparişi tedarikçiye gönderilemez. " +
@@ -56,6 +62,18 @@ function hd_po_print_blocked_reason(doc) {
 	}
 	if (doc.workflow_state === "Red Edildi") {
 		return __("{0} durumundaki satınalma siparişi yazdırılamaz.", [__("Red Edildi")]);
+	}
+	if (doc.workflow_state === "Taslak") {
+		return __(
+			"{0} durumundaki satınalma siparişi yazdırılamaz. Önce 'Onaya Gönder' işlemini kullanın.",
+			[__("Taslak")]
+		);
+	}
+	if (doc.workflow_state === "Onay Bekliyor") {
+		return __(
+			"{0} durumundaki satınalma siparişi yazdırılamaz. Sipariş önce onaylanmalıdır.",
+			[__("Onay Bekliyor")]
+		);
 	}
 	return __("Onaylanmamış satınalma siparişi yazdırılamaz. Sipariş önce onaylanmalıdır.");
 }
@@ -114,6 +132,49 @@ frappe.ui.form.on("Purchase Order", {
 		}
 
 		if (frm.doc.docstatus !== 0) return;
+
+		// "Taslak" artık gerçekten hazırlanıyor demek; onaya gönderme ayrı bir
+		// adım. İş akışı menüsünde görünse de kolay bulunsun diye birincil
+		// düğme olarak da eklenir (sunucu tarafı geçiş kontrolü aynen geçerli).
+		if (frm.doc.workflow_state === "Taslak" && (frm.doc.items || []).length) {
+			frm.add_custom_button(__("Onaya Gönder"), () => {
+				frappe.confirm(
+					__(
+						"{0} numaralı sipariş onaya gönderilecek. Onay bekleyen siparişte değişiklik yapılamaz; düzeltme gerekirse 'Geri Çek' ile taslağa döndürebilirsiniz.",
+						[`<b>${frappe.utils.escape_html(frm.doc.name)}</b>`]
+					),
+					() => {
+						frappe.dom.freeze(__("Onaya gönderiliyor..."));
+						frappe
+							.xcall("frappe.model.workflow.apply_workflow", {
+								doc: frm.doc,
+								action: "Onaya Gönder",
+							})
+							.then((doc) => {
+								frappe.model.sync(doc);
+								frm.refresh();
+							})
+							.finally(() => frappe.dom.unfreeze());
+					}
+				);
+			}).addClass("btn-primary");
+		}
+
+		if (frm.doc.workflow_state === "Onay Bekliyor") {
+			frm.set_intro(
+				__(
+					"Bu sipariş onay bekliyor. Satınalma Onay Yetkilisi onaylayana kadar değişiklik yapılamaz; düzeltme için 'Geri Çek' işlemini kullanın."
+				),
+				"orange"
+			);
+		} else if (frm.doc.workflow_state === "Taslak") {
+			frm.set_intro(
+				__(
+					"Bu sipariş taslak. Hazır olduğunda 'Onaya Gönder' ile onaycıya iletin; onaylanmadan tedarikçiye gönderilemez."
+				),
+				"blue"
+			);
+		}
 
 		frm.add_custom_button(__("WhatsApp ile Gönder"), () => {
 			hd_po_pick_approver({

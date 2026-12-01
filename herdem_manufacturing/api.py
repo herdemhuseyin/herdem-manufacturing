@@ -1273,6 +1273,9 @@ def create_adhoc_job(
 # Onay linki ERP'ye götürür; onay yine yetkilinin kendi hesabıyla verilir.
 # Alıcılar `Satınalma Onay Yetkilisi` rolünden dinamik okunur.
 
+# Onay bekleyen siparişlerin durumu tek kaynaktan okunur (workflow tanımı).
+from herdem_manufacturing.overrides.purchase_order import PENDING_STATE  # noqa: E402
+
 
 def _po_approvers():
 	from herdem_manufacturing.overrides.purchase_order import get_approvers
@@ -1478,7 +1481,7 @@ def get_po_whatsapp_links(po_name: str, to_users=None):
 def _pending_po_message() -> tuple[str, int]:
 	rows = frappe.get_all(
 		"Purchase Order",
-		filters={"docstatus": 0, "workflow_state": "Taslak"},
+		filters={"docstatus": 0, "workflow_state": PENDING_STATE},
 		fields=[
 			"name",
 			"supplier_name",
@@ -1500,7 +1503,9 @@ def _pending_po_message() -> tuple[str, int]:
 		amount = frappe.utils.fmt_money(r.grand_total or 0, currency=r.currency or "", precision=2)
 		revision = f" (revizyon: {r.amended_from})" if r.amended_from else ""
 		lines.append(f"• {r.name}{revision} — {r.supplier_name or '-'} — {amount}")
-	lines.append(f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state=Taslak")
+	lines.append(
+		f"\nListe: {site_url}/app/purchase-order/view/list?workflow_state={PENDING_STATE}"
+	)
 
 	return "\n".join(lines), len(rows)
 
@@ -1518,7 +1523,7 @@ def get_pending_po_whatsapp_link(to_user: str | None = None):
 		# Her siparişin Activity'sine "WhatsApp ile onay istendi" kaydı düş.
 		for name in frappe.get_all(
 			"Purchase Order",
-			filters={"docstatus": 0, "workflow_state": "Taslak"},
+			filters={"docstatus": 0, "workflow_state": PENDING_STATE},
 			pluck="name",
 			limit_page_length=50,
 		):
@@ -1551,7 +1556,7 @@ def get_pending_po_whatsapp_links(to_users=None):
 		if count:
 			for name in frappe.get_all(
 				"Purchase Order",
-				filters={"docstatus": 0, "workflow_state": "Taslak"},
+				filters={"docstatus": 0, "workflow_state": PENDING_STATE},
 				pluck="name",
 				limit_page_length=50,
 			):

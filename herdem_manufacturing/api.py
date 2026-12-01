@@ -254,7 +254,7 @@ def _open_downtime_map(job_card_names):
 	if not meta.has_field("custom_job_card"):
 		return {}
 
-	fields = ["custom_job_card", "remarks", "name"]
+	fields = ["custom_job_card", "remarks", "name", "from_time"]
 	if meta.has_field("custom_durma_kodu"):
 		fields.append("custom_durma_kodu")
 
@@ -276,6 +276,7 @@ def _open_downtime_map(job_card_names):
 				"durma_kodu": row.get("custom_durma_kodu") or "",
 				"remarks": row.remarks or "",
 				"is_open": True,
+				"from_time": str(row.get("from_time") or ""),
 			},
 		)
 	return out
@@ -312,7 +313,11 @@ def _last_pause_map(job_card_names):
 		order_by="parent asc, idx asc, creation asc",
 	)
 
-	pauses = {}
+	# Bir kartın birden çok duruş kaydı olabilir. Öncelik gerçek duruşlarda
+	# (`durma_nedeni = "Duruş"`); yoksa kodu olan herhangi bir satıra düşeriz
+	# (ör. eski kayıtlarda `durma_nedeni` boş bırakılmış olabilir).
+	stops = {}
+	fallbacks = {}
 	for row in rows:
 		code = row.get("custom_table_durma_kodu") or row.get("durma_kodu") or ""
 		remarks = (row.get("aciklama_operasyon") or "").strip()
@@ -320,9 +325,7 @@ def _last_pause_map(job_card_names):
 			# Blank placeholder row, or a plain working row: not a stop record.
 			continue
 
-		# The pause writes its code on the time log it closes, so `to_time` is
-		# the moment the machine stopped.
-		pauses[row.parent] = {
+		entry = {
 			"name": "",
 			"link": "",
 			"durma_kodu": code or (row.get("durma_nedeni") or ""),
@@ -330,7 +333,11 @@ def _last_pause_map(job_card_names):
 			"is_open": False,
 			"from_time": str(row.get("to_time") or row.get("from_time") or ""),
 		}
+		fallbacks[row.parent] = entry
+		if (row.get("durma_nedeni") or "") == "Duruş":
+			stops[row.parent] = entry
 
+	pauses = {**fallbacks, **stops}
 	if not pauses:
 		return {}
 
